@@ -145,7 +145,7 @@ put 0644 files/etc/apk/keys/awgsplit.rsa.pub     /etc/apk/keys/awgsplit.rsa.pub
 put 0755 files/usr/libexec/rpcd/luci.awgsplit    /usr/libexec/rpcd/luci.awgsplit
 put 0644 files/usr/share/rpcd/acl.d/luci-app-awgsplit.json /usr/share/rpcd/acl.d/luci-app-awgsplit.json
 put 0644 files/usr/share/luci/menu.d/luci-app-awgsplit.json /usr/share/luci/menu.d/luci-app-awgsplit.json
-for f in common overview tunnels groups telegram settings import diag; do
+for f in common overview tunnels groups devices telegram settings import diag; do
 	put 0644 "files/www/luci-static/resources/view/awgsplit/$f.js" "/www/luci-static/resources/view/awgsplit/$f.js"
 done
 # страница «Барахлит ВПН, он упал» и её публичная «живость туннелей» (JSON без секретов)

@@ -38,6 +38,14 @@
 			"path": "awgsplit/groups"
 		}
 	},
+	"admin/services/awgsplit/devices": {
+		"title": "Устройства",
+		"order": 35,
+		"action": {
+			"type": "view",
+			"path": "awgsplit/devices"
+		}
+	},
 	"admin/services/awgsplit/telegram": {
 		"title": "Telegram",
 		"order": 40,

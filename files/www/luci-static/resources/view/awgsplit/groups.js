@@ -177,16 +177,21 @@ return view.extend(Object.assign({
 	removeGroup: function(sid) {
 		var self = this;
 		var lists = awg.sections('domains').filter(function(d) { return d.group === sid; });
+		var devs = awg.sections('device').filter(function(d) { return d.target === sid; });
 		ui.showModal('Удалить группу «' + gl(sid) + '»?', [
 			E('p', {}, txt('Готовые списки и подсети группы удалятся вместе с ней. Туннели останутся.')),
 			lists.length ? awg.banner('warn', 'Свои списки этой группы останутся без направления',
 				lists.map(function(d) { return '«' + awg.sectionLabel(d) + '»'; }).join(', ') + ' — выберите для них другую группу или «Напрямую».') : '',
 			uci.get(CONF, 'global', 'full_group') === sid ? awg.banner('warn', 'Это группа «для всего остального»',
 				'Выберите другую в разделе «Куда идёт всё остальное».') : '',
+			devs.length ? awg.banner('warn', 'Группу выбрали устройства',
+				devs.map(function(d) { return '«' + awg.sectionLabel(d) + '»'; }).join(', ') +
+				' — у них сбросится выбор, и они пойдут по общим правилам. Выберите им новое направление на вкладке «Устройства».') : '',
 			E('div', { 'class': 'awg-btns', 'style': 'justify-content:flex-end' }, [
 				E('button', { 'class': 'btn', 'type': 'button', 'click': ui.hideModal }, txt('Отмена')),
 				E('button', { 'class': 'btn cbi-button-negative', 'type': 'button', 'click': function() {
 					lists.forEach(function(d) { uci.unset(CONF, d['.name'], 'group'); });
+					devs.forEach(function(d) { uci.unset(CONF, d['.name'], 'target'); });
 					if (uci.get(CONF, 'global', 'full_group') === sid) uci.unset(CONF, 'global', 'full_group');
 					uci.remove(CONF, sid);
 					ui.hideModal();

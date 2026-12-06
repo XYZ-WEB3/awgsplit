@@ -22,6 +22,10 @@ function groupsUsing(name) {
 	return out;
 }
 
+function devicesUsing(name) {
+	return awg.sections('device').filter(function(d) { return d.target === name; });
+}
+
 return view.extend(Object.assign({
 	load: function() {
 		return Promise.all([
@@ -123,13 +127,16 @@ return view.extend(Object.assign({
 
 	removeTunnel: function(name) {
 		var self = this;
-		var used = groupsUsing(name);
+		var used = groupsUsing(name), devs = devicesUsing(name);
 		var label = awg.sectionLabel(uci.get(CONF, name));
 		ui.showModal('Удалить туннель «' + label + '»?', [
 			E('p', {}, txt('Из настроек awgsplit удалится только запись о туннеле. Сам интерфейс AmneziaWG в «Сеть → Интерфейсы» останется.')),
 			used.length ? awg.banner('warn', 'Туннель используется в группах',
 				'Он будет убран из групп: ' + used.map(function(u) { return '«' + awg.sectionLabel(u.group) + '»'; }).join(', ') +
 				'. Проверьте потом, что в каждой группе остался хотя бы один туннель.') : '',
+			devs.length ? awg.banner('warn', 'За туннелем закреплены устройства',
+				devs.map(function(d) { return '«' + awg.sectionLabel(d) + '»'; }).join(', ') +
+				' — у них сбросится выбор туннеля, и они пойдут по общим правилам. Выберите им новый туннель на вкладке «Устройства».') : '',
 			E('div', { 'class': 'right awg-btns', 'style': 'justify-content:flex-end' }, [
 				E('button', { 'class': 'btn', 'type': 'button', 'click': ui.hideModal }, txt('Отмена')),
 				E('button', { 'class': 'btn cbi-button-negative', 'type': 'button', 'click': function() {
@@ -138,6 +145,7 @@ return view.extend(Object.assign({
 						awg.setOpt(gid, 'tunnel', awg.list(u.group.tunnel).filter(function(x) { return x !== name; }));
 						if (uci.get(CONF, gid, 'active') === name) uci.unset(CONF, gid, 'active');
 					});
+					devs.forEach(function(d) { uci.unset(CONF, d['.name'], 'target'); });
 					uci.remove(CONF, name);
 					ui.hideModal();
 					self.changed();
@@ -186,14 +194,22 @@ return view.extend(Object.assign({
 		this.stateNodes[name] = stateNode;
 		dom.content(stateNode, this.stateContent(name));
 
-		var used = groupsUsing(name);
-		var usage = used.length ?
-			E('div', { 'class': 'awg-small' }, [ E('strong', {}, txt('В группах: ')), E('span', {}, txt(used.map(function(u) {
+		var used = groupsUsing(name), devs = devicesUsing(name);
+		var usage = [];
+		if (used.length)
+			usage.push(E('div', { 'class': 'awg-small' }, [ E('strong', {}, txt('В группах: ')), E('span', {}, txt(used.map(function(u) {
 				return '«' + awg.sectionLabel(u.group) + '» (' + (u.index === 0 ? 'основной' : 'запасной ' + u.index) + ')';
-			}).join(', '))) ]) :
-			E('div', { 'class': 'awg-small' }, [ awg.badge('warn', '⚠ Не входит ни в одну группу'),
+			}).join(', '))) ]));
+		if (devs.length)
+			usage.push(E('div', { 'class': 'awg-small' }, [ E('strong', {}, txt('Закреплён за устройствами: ')), E('span', {}, txt(devs.map(function(d) {
+				return '«' + awg.sectionLabel(d) + '»';
+			}).join(', '))) ]));
+		if (!usage.length)
+			usage.push(E('div', { 'class': 'awg-small' }, [ awg.badge('warn', '⚠ Не используется'),
 				E('span', {}, txt(' — через него ничего не пойдёт. Добавьте его в группу на вкладке ')),
-				E('a', { 'href': L.url('admin/services/awgsplit/groups') }, txt('«Группы и списки»')) ]);
+				E('a', { 'href': L.url('admin/services/awgsplit/groups') }, txt('«Группы и списки»')),
+				E('span', {}, txt(' или закрепите за ним устройство на вкладке ')),
+				E('a', { 'href': L.url('admin/services/awgsplit/devices') }, txt('«Устройства»')) ]));
 
 		return E('div', { 'class': 'awg-panel ' + (enabled ? 'awg-s-info' : '') }, [
 			E('div', { 'class': 'awg-head' }, [
@@ -211,9 +227,8 @@ return view.extend(Object.assign({
 				awg.field('Интерфейс AmneziaWG', iface, 'Создаётся импортом .conf. У каждого туннеля свой.', iErr),
 				awg.field('DNS туннеля (необязательно)', dns,
 					'Через него внутри туннеля узнаются адреса сайтов группы. Пусто — берётся DNS из .conf.', dErr)
-			]),
-			usage
-		]);
+			])
+		].concat(usage));
 	},
 
 	draw: function() {
@@ -276,8 +291,8 @@ return view.extend(Object.assign({
 			awg.field('Файл .conf', file, 'Или вставьте текст файла целиком в поле ниже.'),
 			awg.field('Текст .conf', conf),
 			E('div', { 'class': 'awg-fields' }, [
-				awg.field('Название туннеля', label, 'Для вас: «США #1», «Казахстан».'),
-				awg.field('Имя интерфейса', name, 'Латиница, цифры и _, с буквы, до 15 символов. Повторный импорт с тем же именем обновит настройки.')
+				awg.field('Название туннеля', label, 'Для вас, можно по-русски: «США #1», «Казахстан», «Рабочий».'),
+				awg.field('Имя интерфейса', name, 'Техническое: латиница, цифры и _, с буквы, до 15 символов. Повторный импорт с тем же именем обновит настройки.')
 			]),
 			awg.muted('Поддерживаются все поля AmneziaWG 1.x–3.x. Всё проверяется до записи — при ошибке настройки роутера не меняются. ' +
 				'AllowedIPs из файла не уводит весь трафик в туннель: маршрутами управляет awgsplit.'),

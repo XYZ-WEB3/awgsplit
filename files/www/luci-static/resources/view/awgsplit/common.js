@@ -30,7 +30,8 @@ var callPages      = decl('pages');
 var callSetPage    = decl('set_page', [ 'file' ]);
 var callUploadPage = decl('upload_page', [ 'name' ]);
 var callInterfaces = decl('interfaces', [], { interfaces: [] });
-var callImport     = decl('import_conf', [ 'conf', 'name' ]);
+var callImport     = decl('import_conf', [ 'conf', 'name', 'label' ]);
+var callClients    = decl('clients', [], { clients: [] });
 var callExplain    = decl('explain', [ 'target' ]);
 var callDump       = decl('dump', [ 'tunnel' ]);
 
@@ -481,6 +482,7 @@ return baseclass.extend({
 	callUploadPage: callUploadPage,
 	callInterfaces: callInterfaces,
 	callImport: callImport,
+	callClients: callClients,
 	callExplain: callExplain,
 	callDump: callDump,
 

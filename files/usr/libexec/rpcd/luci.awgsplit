@@ -32,7 +32,8 @@ case "$1" in
   "pages": {},
   "set_page": { "file": "str" },
   "upload_page": { "name": "str" },
-  "import_conf": { "conf": "str", "name": "str" }
+  "clients": {},
+  "import_conf": { "conf": "str", "name": "str", "label": "str" }
 }
 EOF
 	;;
@@ -164,6 +165,11 @@ EOF
 				reply output "$($BIN explain "$target" 2>&1 | awk '{ n += length($0) + 1; if (n > 20000) { print "… вывод обрезан"; exit } print }')"
 			;;
 
+			# устройства LAN для вкладки «Устройства» (аренды DHCP + кто сейчас в сети)
+			clients)
+				$BIN clients 2>/dev/null || echo '{"clients":[]}'
+			;;
+
 			dump)
 				read -r input
 				json_load "$input" 2>/dev/null
@@ -216,6 +222,7 @@ EOF
 				json_load "$input" 2>/dev/null
 				json_get_var conf conf
 				json_get_var name name
+				json_get_var label label
 				if ! valid_name "$name" 15; then
 					json_init; json_add_int code 4
 					json_add_string output "Имя интерфейса: латиница, цифры и _, с буквы, до 15 символов (например awg_main)."
@@ -232,6 +239,27 @@ EOF
 				out=$(/usr/share/awgsplit/import-awg.sh "$tmp" "$name" 2>&1)
 				rc=$?
 				rm -f "$tmp"
+				# понятное название (можно по-русски): создаём туннель awgsplit для этого интерфейса или подписываем его
+				label=$(printf '%s' "$label" | tr -d '\000-\037\177')
+				# cut -c в busybox режет по байтам и может разорвать русскую букву — слишком длинное не берём
+				[ "$(printf '%s' "$label" | wc -c)" -gt 120 ] && label="$name"
+				if [ "$rc" = 0 ] && [ -n "$label" ]; then
+					sec=$(uci -q show awgsplit | sed -n "s/^awgsplit\.\([A-Za-z0-9_]*\)\.interface='$name'\$/\1/p" | head -n 1)
+					if [ -n "$sec" ]; then
+						uci -q set awgsplit."$sec".label="$label"
+						out="$out
+Туннель «$label» уже был — название обновлено."
+					elif [ "$(uci -q show awgsplit | grep -c '=tunnel$')" -lt 10 ]; then
+						i=1; while uci -q get awgsplit."tun$i" >/dev/null; do i=$((i + 1)); done
+						uci -q set awgsplit."tun$i"=tunnel
+						uci -q set awgsplit."tun$i".enabled=1
+						uci -q set awgsplit."tun$i".label="$label"
+						uci -q set awgsplit."tun$i".interface="$name"
+						out="$out
+Туннель «$label» добавлен (вкладка «Туннели»)."
+					fi
+					uci -q commit awgsplit
+				fi
 				json_init
 				json_add_int code "$rc"
 				json_add_string output "$out"

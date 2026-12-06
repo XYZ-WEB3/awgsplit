@@ -5,7 +5,7 @@
 # (на OpenWrt wget — это он же), всегда в фоне, чтобы цикл healthcheck не ждал сеть.
 #
 # Функции для движка:
-#   notify_event KIND GROUP FROM TO REASON "LIVE..." "DEAD..."   KIND: switch|down|up|back
+#   notify_event KIND GROUP FROM TO REASON "LIVE..." "DEAD..."   KIND: switch|down|up|back|dev_down|dev_up
 #   notify_flush [-w]   отправить очередь (на каждом тике; -w — синхронно, для CLI/тестов)
 #   notify_test         синхронно отправить тестовое сообщение, вывести результат по каждому chat id
 #   notify_valid_config 0 — токен и chat id выглядят правильно; иначе причины в stderr
@@ -31,6 +31,9 @@ NT_TPL_SWITCH='⚠️ {router}: туннель «{from_label}» упал, пер
 NT_TPL_DOWN='🔴 {router}: группа «{group_label}» осталась без рабочих туннелей ({reason})\nНе работают: {dead}'
 NT_TPL_UP='🟢 {router}: группа «{group_label}» снова работает через «{to_label}»\nРаботают: {live}'
 NT_TPL_BACK='🔁 {router}: группа «{group_label}» вернулась на основной туннель «{to_label}»\nРаботают: {live}\nНе работают: {dead}'
+# устройства, закреплённые за туннелем (вкладка «Устройства»): {group_label} — туннель, {dead}/{live} — устройства
+NT_TPL_DDOWN='🔴 {router}: туннель «{group_label}» не работает ({reason}). Закреплённые за ним устройства на другие туннели не переключаются: {dead}'
+NT_TPL_DUP='🟢 {router}: туннель «{group_label}» снова работает, закреплённые за ним устройства снова в сети: {live}'
 NT_TEST_MSG='✅ awgsplit: тестовое сообщение'
 
 NT_QMAX=50        # максимум сообщений в очереди (лишние — самые старые — выбрасываются)
@@ -184,8 +187,9 @@ notify_event() {
 	local tpl now key prev enc f id
 	_nt_paths; _nt_load
 	[ "$NT_ENABLED" = 1 ] || return 0
-	case "$kind" in switch|down|up|back) ;; *) return 0 ;; esac
-	case " $(printf '%s' "$NT_EVENTS" | tr ',\t\n' '   ') " in *" $kind "*) ;; *) return 0 ;; esac
+	case "$kind" in switch|down|up|back|dev_down|dev_up) ;; *) return 0 ;; esac
+	# события устройств включаются теми же флажками, что и «упало» / «снова работает»
+	case " $(printf '%s' "$NT_EVENTS" | tr ',\t\n' '   ') " in *" ${kind#dev_} "*) ;; *) return 0 ;; esac
 	if ! _nt_check 2>/dev/null; then
 		_nt_log warn "уведомления включены, но токен или chat id заданы неверно — не отправляю"
 		return 0
@@ -208,6 +212,8 @@ notify_event() {
 	down)   config_get tpl global tg_fmt_down   "$NT_TPL_DOWN" ;;
 	up)     config_get tpl global tg_fmt_up     "$NT_TPL_UP" ;;
 	back)   config_get tpl global tg_fmt_back   "$NT_TPL_BACK" ;;
+	dev_down) config_get tpl global tg_fmt_dev_down "$NT_TPL_DDOWN" ;;
+	dev_up)   config_get tpl global tg_fmt_dev_up   "$NT_TPL_DUP" ;;
 	esac
 	enc=$(
 		NTV_router=$(_nt_router); NTV_group="$group"; NTV_group_label=$(_nt_label "$group")
