@@ -243,6 +243,8 @@ _nt_lock() {
 	pid=$(cat "$NT_LOCK/pid" 2>/dev/null)
 	age=$(( $(_nt_now) - $(_nt_num "$(date -r "$NT_LOCK" +%s 2>/dev/null)" 0) ))
 	if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ "$age" -lt 300 ]; then return 1; fi
+	# pid ещё не записан: соседний процесс только что взял блокировку — не отнимаем
+	[ -z "$pid" ] && [ "$age" -lt 5 ] && return 1
 	rm -rf "$NT_LOCK"
 	mkdir "$NT_LOCK" 2>/dev/null || return 1
 	echo "$me" > "$NT_LOCK/pid"
@@ -280,7 +282,7 @@ _nt_why() { # NT_RES -> причина по-русски
 	esac
 }
 
-# Забрать spool в очередь, выбросить старое, дубли и лишнее сверх NT_QMAX
+# Забрать spool в очередь, выбросить старое, повторы подряд и лишнее сверх NT_QMAX
 _nt_ingest() { # now
 	local f
 	for f in "$NT_SPOOL"/*.msg; do
@@ -289,7 +291,9 @@ _nt_ingest() { # now
 	done
 	[ -f "$NT_QUEUE" ] || return 0
 	awk -v now="$1" -v ttl="$NT_TTL" -v max="$NT_QMAX" '
-		NF == 3 && $1 + 0 >= now - ttl && !(($2 " " $3) in seen) { seen[$2 " " $3] = 1; l[++n] = $0 }
+		# убираем только повтор подряд для того же чата: «упал, вернулся, упал» должно дойти целиком,
+		# иначе последним сообщением окажется «вернулся», хотя VPN лежит
+		NF == 3 && $1 + 0 >= now - ttl && last[$2] != $3 { last[$2] = $3; l[++n] = $0 }
 		END { for (i = (n > max ? n - max + 1 : 1); i <= n; i++) print l[i] }
 	' "$NT_QUEUE" > "$NT_QUEUE.tmp" && mv -f "$NT_QUEUE.tmp" "$NT_QUEUE"
 	[ -s "$NT_QUEUE" ] || rm -f "$NT_QUEUE"

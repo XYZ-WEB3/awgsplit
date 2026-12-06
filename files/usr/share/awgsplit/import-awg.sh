@@ -1,16 +1,19 @@
 #!/bin/sh
 # import-awg.sh <файл.conf> <имя_интерфейса>
 #
-# Разбирает конфиг AmneziaVPN (AmneziaWG 1.x/2.x/3.x) и создаёт интерфейс
-# OpenWrt. Основной бэкенд — пакеты 2Grey/awg-openwrt: proto=amneziawg,
-# опции с префиксом awg_. Запасной — proto=amneziawg3 (опции без префикса).
+# Разбирает конфиг AmneziaVPN (AmneziaWG 1.x/2.x/3.x) или обычного WireGuard и создаёт
+# интерфейс OpenWrt. AmneziaWG: пакеты 2Grey/awg-openwrt, proto=amneziawg (опции с
+# префиксом awg_), запасной — proto=amneziawg3 (опции без префикса).
+# Обычный WireGuard (в .conf нет полей Jc/S1/H1/...): proto=wireguard (kmod-wireguard,
+# wireguard-tools); если его нет, но есть AmneziaWG — через него (без своих полей
+# AmneziaWG совместим с WireGuard).
 #
 # Всё проверяется ДО записи в UCI: если что-то не так, конфиг роутера не меняется.
 #
 # route_allowed_ips принудительно = 0: маршрутами занимается awgsplit.
 # Иначе AllowedIPs = 0.0.0.0/0 увело бы в туннель ВЕСЬ трафик.
 #
-# Коды выхода: 0 ок, 1 ошибка в конфиге, 2 нет AmneziaWG, 3 бэкенд не
+# Коды выхода: 0 ок, 1 ошибка в конфиге, 2 нет AmneziaWG/WireGuard, 3 бэкенд не
 # поддерживает поля конфига, 4 недопустимое имя интерфейса.
 
 CONF="$1"
@@ -41,27 +44,49 @@ if [ -n "$stype" ]; then
 	[ "$stype" = interface ] || die 4 "в /etc/config/network уже есть секция '$IFACE' другого типа ($stype)"
 	sproto=$(uci -q get network."$IFACE".proto)
 	case "$sproto" in
-		amneziawg|amneziawg3|'') ;;
+		amneziawg|amneziawg3|wireguard|'') ;;
 		*) die 4 "интерфейс '$IFACE' уже существует (proto=$sproto) — выбери другое имя, чтобы его не затереть" ;;
 	esac
+	# Перезаписываем только то, что создал awgsplit: интерфейс туннеля awgsplit или все пиры с пометкой импорта.
+	# Чужой WireGuard (например, свой сервер wg0 с телефонами) затирать нельзя — он потерял бы пиров и ключи.
+	owned=0
+	if uci -q show awgsplit 2>/dev/null | grep -q "\.interface='$IFACE'\$"; then
+		owned=1
+	else
+		n=0; own=0
+		for sec in $(uci -q show network | sed -En "s/^network\.([^.=]+)=(amneziawg|amneziawg3|wireguard)_$IFACE\$/\1/p"); do
+			n=$((n + 1))
+			[ "$(uci -q get network."$sec".description)" = "awgsplit import" ] && own=$((own + 1))
+		done
+		[ "$n" -gt 0 ] && [ "$own" = "$n" ] && owned=1
+	fi
+	[ "$owned" = 1 ] || die 4 "интерфейс '$IFACE' уже есть и создан не через awgsplit — выбери другое имя, чтобы его не затереть"
+	# выключенный вручную интерфейс после повторного импорта так и остаётся выключенным
+	old_disabled=$(uci -q get network."$IFACE".disabled)
+	old_auto=$(uci -q get network."$IFACE".auto)
 elif [ -e "/sys/class/net/$IFACE" ]; then
 	die 4 "в системе уже есть сетевое устройство '$IFACE' — выбери другое имя"
 fi
 
-# ---------------------------------------------------------------- бэкенд
-if [ -f /lib/netifd/proto/amneziawg.sh ]; then
-	PROTO=amneziawg; PFX=awg_; H=/lib/netifd/proto/amneziawg.sh
-elif [ -f /lib/netifd/proto/amneziawg3.sh ]; then
-	PROTO=amneziawg3; PFX=; H=/lib/netifd/proto/amneziawg3.sh
-else
-	echo "ОШИБКА: AmneziaWG не установлен. Поставь пакеты (нужен интернет на роутере):"
+need_awg() {
+	echo "ОШИБКА: это конфиг AmneziaWG, а AmneziaWG не установлен. Поставь пакеты (нужен интернет на роутере):"
 	echo "  . /etc/openwrt_release; mkdir -p /etc/apk/keys"
 	echo "  wget -O /etc/apk/keys/awg-openwrt-feed.pem https://2grey.github.io/awg-openwrt/keys/awg-openwrt-feed.pem"
 	echo "  echo \"https://2grey.github.io/awg-openwrt/\${DISTRIB_RELEASE}/\${DISTRIB_TARGET}/packages.adb\" >> /etc/apk/repositories.d/customfeeds.list"
 	echo "  apk update && apk add kmod-amneziawg amneziawg-tools luci-proto-amneziawg luci-i18n-amneziawg-ru"
 	echo "  reboot"
+	cleanup
 	exit 2
-fi
+}
+
+need_wg() {
+	echo "ОШИБКА: это конфиг обычного WireGuard, а ни WireGuard, ни AmneziaWG не установлены. Поставь пакеты"
+	echo "(они есть в стандартном репозитории OpenWrt, нужен интернет на роутере):"
+	echo "  apk update && apk add kmod-wireguard wireguard-tools luci-proto-wireguard"
+	echo "  reboot"
+	cleanup
+	exit 2
+}
 
 # ---------------------------------------------------------------- разбор .conf
 PARSED=$(mktemp /tmp/awgimport.XXXXXX) || die 1 "не смог создать временный файл"
@@ -200,6 +225,32 @@ for d in $(trim_list "$dns"); do
 done
 DNS4="${DNS4# }"
 
+# ---------------------------------------------------------------- бэкенд
+# Есть поля AmneziaWG (Jc, S1, H1, I1, ...) — нужен AmneziaWG. Нет — это обычный WireGuard.
+if [ -s "$OPTS" ]; then KIND=awg; else KIND=wg; fi
+if [ "$KIND" = wg ] && [ -f /lib/netifd/proto/wireguard.sh ]; then
+	PROTO=wireguard; PFX=; H=/lib/netifd/proto/wireguard.sh
+elif [ -f /lib/netifd/proto/amneziawg.sh ]; then
+	PROTO=amneziawg; PFX=awg_; H=/lib/netifd/proto/amneziawg.sh
+elif [ -f /lib/netifd/proto/amneziawg3.sh ]; then
+	PROTO=amneziawg3; PFX=; H=/lib/netifd/proto/amneziawg3.sh
+elif [ "$KIND" = awg ]; then
+	need_awg
+else
+	need_wg
+fi
+[ "$KIND" = wg ] && [ "$PROTO" != wireguard ] && WARN="$WARN
+  ! WireGuard не установлен — обычный WireGuard-конфиг поднят через AmneziaWG (он совместим)"
+
+# без keepalive простаивающий туннель не обновляет handshake — служба не сможет понять, жив ли он
+if [ -z "$keepalive" ]; then
+	keepalive=25
+	WARN="$WARN
+  ! в .conf нет PersistentKeepalive — поставлен 25 (нужен для проверки, жив ли туннель)"
+fi
+# у wireguard диапазон в keepalive не поддерживается — берём нижнюю границу
+[ "$PROTO" = wireguard ] && keepalive=${keepalive%%-*}
+
 # ---------------------------------------------------------------- поддерживает ли бэкенд все поля
 unsupported=""
 while IFS="$TAB" read -r name val; do
@@ -232,6 +283,8 @@ U set network."$IFACE"=interface
 U set network."$IFACE".proto="$PROTO"
 U set network."$IFACE".private_key="$privkey"
 U set network."$IFACE".mtu="$mtu"
+[ -n "$old_disabled" ] && U set network."$IFACE".disabled="$old_disabled"
+[ -n "$old_auto" ] && U set network."$IFACE".auto="$old_auto"
 for a in $ADDRS; do U add_list network."$IFACE".addresses="$a"; done
 while IFS="$TAB" read -r name val; do
 	U set network."$IFACE"."${PFX}${name}"="$val"
@@ -286,8 +339,9 @@ if [ "$has_fwd" != 1 ]; then
 	U set firewall."$F".dest='awgsplit'
 fi
 
-U commit network
+# сначала firewall: зона со ссылкой на ещё не созданный интерфейс безвредна, а интерфейс без зоны — нет
 U commit firewall
+U commit network
 
 # ---------------------------------------------------------------- применение
 /etc/init.d/firewall reload >/dev/null 2>&1
@@ -308,12 +362,13 @@ if [ -f /var/run/awgsplit/started ]; then
 	( sleep 8; /usr/bin/awgsplit apply ) >/dev/null 2>&1 </dev/null &
 fi
 
-echo "OK: интерфейс '$IFACE' создан (proto=$PROTO)"
+if [ "$KIND" = wg ]; then echo "OK: интерфейс '$IFACE' создан — WireGuard (proto=$PROTO)"
+else echo "OK: интерфейс '$IFACE' создан — AmneziaWG (proto=$PROTO)"; fi
 echo "  адрес:          $(echo $ADDRS)"
 echo "  сервер:         $ep_host:$ep_port"
 echo "  MTU:            $mtu"
 [ -n "$keepalive" ] && echo "  keepalive:      $keepalive"
-echo "  AmneziaWG-поля: $(cut -f1 "$OPTS" | tr '\n' ' ')"
+[ "$KIND" = awg ] && echo "  AmneziaWG-поля: $(cut -f1 "$OPTS" | tr '\n' ' ')"
 echo "  DNS туннеля:    ${DNS4:-нет — домены будут резолвиться через провайдера}"
 [ -n "$ignored" ] && echo "  пропущены поля:$ignored"
 [ -n "$WARN" ] && echo "$WARN"
@@ -326,7 +381,7 @@ else
 	echo "Перезагрузи роутер — интерфейс поднимется сам."
 fi
 if ! uci -q show awgsplit | grep -q "\.interface='$IFACE'\$"; then
-	echo "Дальше: на вкладке «Туннели и списки» выбери '$IFACE' в нужном туннеле и нажми «Сохранить и применить»."
+	echo "Дальше: на вкладке «Туннели» выбери '$IFACE' в нужном туннеле и нажми «Сохранить и применить»."
 fi
 cleanup
 exit 0

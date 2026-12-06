@@ -44,16 +44,17 @@ return view.extend(Object.assign({
 		this.toolBox = E('div');
 		this.stateNodes = {};
 
-		var root = awg.page('Туннели', 'Туннель — это одно подключение к VPN-серверу (интерфейс AmneziaWG). Сам по себе туннель ничего ' +
-			'не заворачивает: сайты направляются в группы (вкладка «Группы и списки»), а группа использует свои туннели по порядку.', [
-			awg.card('Как добавить VPN-сервер', [
+		var root = awg.page('Туннели', 'Туннель — одно подключение к VPN-серверу (AmneziaWG или обычный WireGuard). Какие сайты через него ' +
+			'пойдут, решают группы на вкладке «Группы и списки».', [
+			awg.help('Как добавить VPN-сервер', [
 				E('ol', { 'class': 'awg-steps' }, [
-					E('li', {}, txt('Нажмите «Импортировать .conf…» и загрузите файл из приложения AmneziaVPN (Поделиться → формат AmneziaWG).')),
+					E('li', {}, txt('Нажмите «Импортировать .conf…» и загрузите файл: из AmneziaVPN (Поделиться → формат AmneziaWG) ' +
+						'или обычный WireGuard-конфиг от любого VPN-провайдера.')),
 					E('li', {}, txt('Туннель появится в списке ниже. Дайте ему понятное название, например «США #1».')),
 					E('li', {}, txt('Нажмите «Сохранить и применить» внизу страницы.')),
 					E('li', {}, txt('На вкладке «Группы и списки» добавьте туннель в группу — только тогда через него пойдут сайты.'))
 				])
-			]),
+			], !awg.sections('tunnel').length),
 			this.marker.node,
 			this.toolBox,
 			this.listBox
@@ -129,8 +130,8 @@ return view.extend(Object.assign({
 		var self = this;
 		var used = groupsUsing(name), devs = devicesUsing(name);
 		var label = awg.sectionLabel(uci.get(CONF, name));
-		ui.showModal('Удалить туннель «' + label + '»?', [
-			E('p', {}, txt('Из настроек awgsplit удалится только запись о туннеле. Сам интерфейс AmneziaWG в «Сеть → Интерфейсы» останется.')),
+		ui.showModal(txt('Удалить туннель «' + label + '»?'), [
+			E('p', {}, txt('Из настроек awgsplit удалится только запись о туннеле. Сам сетевой интерфейс в «Сеть → Интерфейсы» останется.')),
 			used.length ? awg.banner('warn', 'Туннель используется в группах',
 				'Он будет убран из групп: ' + used.map(function(u) { return '«' + awg.sectionLabel(u.group) + '»'; }).join(', ') +
 				'. Проверьте потом, что в каждой группе остался хотя бы один туннель.') : '',
@@ -224,7 +225,7 @@ return view.extend(Object.assign({
 			]),
 			E('div', { 'class': 'awg-fields' }, [
 				awg.field('Название', label, 'Как туннель будет называться в группах и на «Обзоре».', lErr),
-				awg.field('Интерфейс AmneziaWG', iface, 'Создаётся импортом .conf. У каждого туннеля свой.', iErr),
+				awg.field('Сетевой интерфейс', iface, 'Создаётся импортом .conf. У каждого туннеля свой.', iErr),
 				awg.field('DNS туннеля (необязательно)', dns,
 					'Через него внутри туннеля узнаются адреса сайтов группы. Пусто — берётся DNS из .conf.', dErr)
 			])
@@ -258,7 +259,7 @@ return view.extend(Object.assign({
 
 	extraChecks: function() {
 		var n = tunnels().length;
-		return n > awg.MAX_TUNNELS ? [ 'Туннелей ' + n + ', а можно не больше ' + awg.MAX_TUNNELS ] : [];
+		return (n > awg.MAX_TUNNELS ? [ 'Туннелей ' + n + ', а можно не больше ' + awg.MAX_TUNNELS ] : []).concat(awg.deadGroupErrors());
 	},
 
 	// ---------------------------------------------------------------- импорт .conf прямо отсюда
@@ -287,14 +288,14 @@ return view.extend(Object.assign({
 			r.readAsText(f);
 		});
 
-		ui.showModal('Импорт конфига AmneziaVPN', [
+		ui.showModal('Импорт конфига AmneziaWG / WireGuard', [
 			awg.field('Файл .conf', file, 'Или вставьте текст файла целиком в поле ниже.'),
 			awg.field('Текст .conf', conf),
 			E('div', { 'class': 'awg-fields' }, [
 				awg.field('Название туннеля', label, 'Для вас, можно по-русски: «США #1», «Казахстан», «Рабочий».'),
 				awg.field('Имя интерфейса', name, 'Техническое: латиница, цифры и _, с буквы, до 15 символов. Повторный импорт с тем же именем обновит настройки.')
 			]),
-			awg.muted('Поддерживаются все поля AmneziaWG 1.x–3.x. Всё проверяется до записи — при ошибке настройки роутера не меняются. ' +
+			awg.muted('Подходят обычные WireGuard-конфиги и AmneziaWG 1.x–3.x (с полями Jc, S1, H1…). Всё проверяется до записи — при ошибке настройки роутера не меняются. ' +
 				'AllowedIPs из файла не уводит весь трафик в туннель: маршрутами управляет awgsplit.'),
 			E('div', { 'class': 'awg-btns', 'style': 'justify-content:flex-end' }, [
 				E('button', { 'class': 'btn', 'type': 'button', 'click': ui.hideModal }, txt('Отмена')),
@@ -315,20 +316,34 @@ return view.extend(Object.assign({
 			awg.note('Нужен .conf целиком — с секциями [Interface] и [Peer].', 'danger');
 			return;
 		}
+		// Без несохранённых правок туннель создаёт и сохраняет сам роутер — он не потеряется, если уйти со страницы.
+		// Если правки есть, перечитывать настройки нельзя (они пропадут) — тогда туннель добавляется здесь и ждёт «Сохранить».
+		var serverSide = !this.marker.dirty;
 		ui.showModal('Импорт', [ E('p', { 'class': 'spinning' }, txt('Разбираю конфиг и создаю интерфейс…')) ]);
-		return awg.callImport(conf, name).then(function(res) {
+		return awg.callImport(conf, name, serverSide ? (label || name) : '').then(function(res) {
 			var ok = (res && res.code === 0);
-			return awg.callInterfaces().catch(function() { return self.ifaces; }).then(function(ifs) {
+			var reload = (ok && serverSide) ? (uci.unload(CONF), uci.load(CONF)) : Promise.resolve();
+			return Promise.all([ awg.callInterfaces().catch(function() { return self.ifaces; }), reload ]).then(function(r) {
+				var ifs = r[0];
 				if (Array.isArray(ifs)) self.ifaces = ifs;
-				var added = null, existing = tunnels().filter(function(t) { return t.interface === name; })[0];
-				if (ok && !existing) added = self.addTunnel(name, label || name);
-				if (ok && existing && label && !existing.label) { uci.set(CONF, existing['.name'], 'label', label); self.changed(); }
+				var existing = tunnels().filter(function(t) { return t.interface === name; })[0];
+				var msg = null;
+				if (ok && serverSide)
+					msg = existing ? 'Туннель «' + awg.sectionLabel(existing) + '» сохранён' :
+						'Интерфейс создан, но туннелей уже ' + awg.MAX_TUNNELS + ' — новый не добавлен';
+				else if (ok) {
+					if (!existing) msg = self.addTunnel(name, label || name) ? 'Туннель «' + (label || name) + '» добавлен в список' :
+						'Интерфейс создан, но туннелей уже ' + awg.MAX_TUNNELS + ' — новый не добавлен';
+					else {
+						if (label && !existing.label) { uci.set(CONF, existing['.name'], 'label', label); self.changed(); }
+						msg = 'Интерфейс обновлён, туннель «' + awg.sectionLabel(existing) + '» уже есть';
+					}
+				}
 				self.draw();
-				ui.showModal(ok ? '✔ Готово' : 'Ошибка импорта', [
-					ok ? awg.banner('ok', added ? 'Туннель «' + (label || name) + '» добавлен в список' :
-						existing ? 'Интерфейс обновлён, туннель «' + awg.sectionLabel(existing) + '» уже есть' :
-						'Интерфейс создан, но туннелей уже ' + awg.MAX_TUNNELS + ' — новый не добавлен', [
-						E('span', {}, txt('Дальше: нажмите «Сохранить и применить» внизу страницы, затем добавьте туннель в группу на вкладке «Группы и списки».'))
+				ui.showModal(txt(ok ? '✔ Готово' : 'Ошибка импорта'), [
+					ok ? awg.banner('ok', msg, [
+						E('span', {}, txt(serverSide ? 'Дальше: добавьте туннель в группу на вкладке «Группы и списки».' :
+							'Дальше: нажмите «Сохранить и применить» внизу страницы, затем добавьте туннель в группу на вкладке «Группы и списки».'))
 					]) : '',
 					E('pre', { 'class': 'awg-pre' }, txt(res && res.output ? res.output : 'Нет вывода')),
 					E('div', { 'class': 'awg-btns', 'style': 'justify-content:flex-end' }, [

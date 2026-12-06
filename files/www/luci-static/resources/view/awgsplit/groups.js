@@ -54,7 +54,7 @@ return view.extend(Object.assign({
 		this.bypassBox = E('div');
 
 		var root = awg.page('Группы и списки', 'Здесь решается, какие сайты через какой VPN идут.', [
-			awg.card('Главное правило', [
+			awg.help('Главное правило: список → группа → туннели', [
 				E('div', { 'class': 'awg-flow', 'style': 'margin-bottom:10px' }, [
 					E('span', { 'class': 'awg-box' }, txt('Список сайтов')),
 					E('span', { 'class': 'awg-arrow' }, txt('→')),
@@ -68,7 +68,7 @@ return view.extend(Object.assign({
 					E('li', {}, txt('Каждый список сайтов идёт ровно в одну группу — или «Напрямую», мимо VPN.')),
 					E('li', {}, txt('Внутренние адреса (192.168.x.x, 10.x, 172.16–31.x) всегда идут напрямую: роутер, принтер и соседние устройства доступны всегда.'))
 				])
-			]),
+			], !awg.sections('group').length),
 			this.marker.node,
 			this.restBox,
 			this.groupsBox,
@@ -119,7 +119,9 @@ return view.extend(Object.assign({
 				E('strong', {}, txt(title)), E('br'), E('span', { 'class': 'awg-muted awg-small' }, txt(help)) ]) ]);
 		}
 
-		var gopts = [ [ '', '— выберите группу —' ] ].concat(groups().map(function(g) { return [ g['.name'], awg.sectionLabel(g) ]; }));
+		var gopts = [ [ '', '— выберите группу —' ] ].concat(groups().map(function(g) {
+			return [ g['.name'], awg.sectionLabel(g) + (g.enabled === '0' ? ' (выключена)' : '') ];
+		}));
 		var cur = uci.get(CONF, 'global', 'full_group') || '';
 		if (cur && !exists('group', cur)) gopts.push([ cur, cur + ' (группа не найдена)' ]);
 		var gsel = awg.select(gopts, cur);
@@ -127,7 +129,8 @@ return view.extend(Object.assign({
 
 		var ks = awg.checkbox('Kill switch для «всего остального»', uci.get(CONF, 'global', 'full_killswitch') !== '0', function(v) {
 			uci.set(CONF, 'global', 'full_killswitch', v ? '1' : '0'); self.changed();
-		}, 'Если у выбранной группы не работает ни один туннель — всё, кроме исключений, блокируется, а не идёт напрямую через провайдера.');
+		}, 'Если у выбранной группы не работает ни один туннель — всё, кроме исключений, блокируется, а не идёт напрямую через провайдера. ' +
+			'В полном режиме эта галочка включает kill switch сразу у всех групп.');
 
 		return awg.card('Куда идёт всё остальное', [
 			radio('split', 'Раздельный режим', 'Через VPN идут только сайты из списков групп. Всё остальное — напрямую через провайдера.'),
@@ -178,7 +181,7 @@ return view.extend(Object.assign({
 		var self = this;
 		var lists = awg.sections('domains').filter(function(d) { return d.group === sid; });
 		var devs = awg.sections('device').filter(function(d) { return d.target === sid; });
-		ui.showModal('Удалить группу «' + gl(sid) + '»?', [
+		ui.showModal(txt('Удалить группу «' + gl(sid) + '»?'), [
 			E('p', {}, txt('Готовые списки и подсети группы удалятся вместе с ней. Туннели останутся.')),
 			lists.length ? awg.banner('warn', 'Свои списки этой группы останутся без направления',
 				lists.map(function(d) { return '«' + awg.sectionLabel(d) + '»'; }).join(', ') + ' — выберите для них другую группу или «Напрямую».') : '',
@@ -342,10 +345,12 @@ return view.extend(Object.assign({
 		var en = E('input', { 'type': 'checkbox', 'checked': enabled ? '' : null });
 		en.addEventListener('change', function() { uci.set(CONF, sid, 'enabled', en.checked ? '1' : '0'); self.changed(); });
 
-		var ks = awg.checkbox('Kill switch', g.killswitch !== '0', function(v) {
+		var fullKs = uci.get(CONF, 'global', 'mode') === 'full' && uci.get(CONF, 'global', 'full_killswitch') !== '0';
+		var ks = awg.checkbox('Kill switch', awg.isOn(g.killswitch), function(v) {
 			uci.set(CONF, sid, 'killswitch', v ? '1' : '0'); self.changed();
 		}, 'Если не работает ни один туннель группы, её сайты блокируются (рекомендуется). Если выключить — они откроются ' +
-			'напрямую через провайдера, и провайдер увидит, куда вы ходите.');
+			'напрямую через провайдера, и провайдер увидит, куда вы ходите.' +
+			(fullKs ? ' Сейчас включён полный режим с kill switch для «всего остального» — он защищает и эту группу, даже без галочки.' : ''));
 
 		var subnets = E('textarea', { 'rows': '3', 'class': 'cbi-input-textarea', 'placeholder': '203.0.113.0/24\n198.51.100.7' },
 			txt(awg.list(g.subnets).join('\n')));
@@ -450,7 +455,7 @@ return view.extend(Object.assign({
 		awg.bindField(this.checks, label, { set: function(v) { awg.setOpt(sid, 'label', v.trim()); self.changed(); } });
 
 		var opts = [ [ '', '— выберите, куда направлять —' ] ].concat(groups().map(function(g) {
-			return [ g['.name'], '→ через группу «' + awg.sectionLabel(g) + '»' ];
+			return [ g['.name'], '→ через группу «' + awg.sectionLabel(g) + '»' + (g.enabled === '0' ? ' (выключена — список не работает)' : '') ];
 		}));
 		if (dest && dest !== DIRECT && !exists('group', dest)) opts.push([ dest, dest + ' (группа не найдена)' ]);
 		opts.push([ DIRECT, '⇢ Напрямую, не через VPN' ]);
@@ -596,12 +601,16 @@ return view.extend(Object.assign({
 		if (uci.get(CONF, 'global', 'mode') === 'full') {
 			var fg = uci.get(CONF, 'global', 'full_group');
 			if (!fg || !exists('group', fg)) errs.push('Полный режим: выберите группу для «всего остального»');
+			else if (uci.get(CONF, fg, 'enabled') === '0') errs.push('Полный режим: группа «' + awg.sectionLabel(uci.get(CONF, fg)) + '» для «всего остального» выключена — включите её или выберите другую');
 		}
-		return errs;
+		return errs.concat(awg.deadGroupErrors());
 	},
 
 	beforeSave: function() {
 		groups().forEach(function(g) { fillAuto(g['.name']); });
+		awg.sections('domains').concat(awg.sections('bypass')).forEach(function(d) {
+			if (d.domains && /[^\x00-\x7f]/.test(d.domains)) uci.set(CONF, d['.name'], 'domains', awg.asciiDomainsText(d.domains));
+		});
 		// списки из 1.x: привязка к туннелю превращается в привязку к группе с тем же именем
 		awg.sections('domains').forEach(function(d) {
 			if (!d.group && d.tunnel && exists('group', d.tunnel)) {

@@ -93,7 +93,7 @@ return view.extend(Object.assign({
 	changed: function() { this.marker.mark(); },
 
 	howto: function() {
-		return awg.card('Как подключить (3 минуты)', [
+		return awg.help('Как подключить бота (3 минуты)', [
 			E('ol', { 'class': 'awg-steps' }, [
 				E('li', {}, [ E('span', {}, txt('В Telegram откройте ')), E('strong', {}, txt('@BotFather')),
 					E('span', {}, txt(', отправьте /newbot и придумайте боту имя. В ответ придёт токен вида 123456789:AAH… — вставьте его в поле «Токен бота».')) ]),
@@ -103,7 +103,7 @@ return view.extend(Object.assign({
 					E('span', {}, txt(' — он ответит числом (Id). Впишите его в «Кому отправлять». Несколько человек — через запятую.')) ]),
 				E('li', {}, txt('Нажмите «Сохранить и применить» внизу страницы, затем «Отправить тестовое сообщение».'))
 			])
-		]);
+		], !this.opt('tg_token'));
 	},
 
 	draw: function() {

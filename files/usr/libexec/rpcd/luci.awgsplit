@@ -41,7 +41,7 @@ EOF
 	call)
 		case "$2" in
 			status)
-				$BIN status 2>/dev/null || echo '{"running":false,"tunnels":[],"errors":["awgsplit status не отработал"]}'
+				$BIN status 2>/dev/null || echo '{"failed":true,"running":false,"tunnels":[],"groups":[],"errors":["awgsplit status не отработал"]}'
 			;;
 
 			update)
@@ -88,6 +88,8 @@ EOF
 				fi
 				uci -q set awgsplit."$group".active="$tunnel"
 				uci -q commit awgsplit
+				# «Вернуться на основной»: забываем и текущий выбор движка, иначе группа так и сидит на запасном
+				[ -n "$tunnel" ] || { mkdir -p /var/run/awgsplit; : > "/var/run/awgsplit/$group.reset"; }
 				( $BIN routes ) >/dev/null 2>&1 </dev/null &
 				reply result started
 			;;

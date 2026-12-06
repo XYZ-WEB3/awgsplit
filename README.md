@@ -1,10 +1,10 @@
-# awgsplit — AmneziaWG (AWG) для OpenWrt с раздельной маршрутизацией
+# awgsplit — AmneziaWG (AWG) и WireGuard для OpenWrt с раздельной маршрутизацией
 
-**Как Podkop, только на AmneziaWG.** Через VPN идут только нужные сайты и сервисы,
+**Как Podkop, только на AmneziaWG и обычном WireGuard.** Через VPN идут только нужные сайты и сервисы,
 всё остальное — напрямую через провайдера. Работает внутри ядра OpenWrt, без прокси-демонов.
 
 > **English:** awgsplit is a Podkop-style selective routing service for OpenWrt over
-> **AmneziaWG (AWG 1.x–3.x)** kernel tunnels. Domains from community lists
+> **AmneziaWG (AWG 1.x–3.x)** and plain **WireGuard** kernel tunnels. Domains from community lists
 > ([itdoginfo/allow-domains](https://github.com/itdoginfo/allow-domains)) and your own lists
 > are routed into the tunnel via dnsmasq `nftset` + nftables + policy routing; everything else goes
 > direct. Russian LuCI UI, multiple tunnels with failover, one-command install on OpenWrt 25.12+.
@@ -37,6 +37,8 @@ awgsplit соединяет одно с другим. Туннель AmneziaWG �
 - **DNS для доменов из списков идёт внутри туннеля** — провайдер его не видит и не подменяет.
 - **Импорт `.conf` из AmneziaVPN** в веб-интерфейсе. Поддерживаются все поля AWG 1.x–3.x,
   включая диапазоны таймеров. Всё проверяется до записи, при ошибке настройки роутера не меняются.
+- **Обычный WireGuard тоже подходит:** конфиг любого VPN-провайдера без полей AmneziaWG импортируется так же.
+  Туннели обоих видов можно смешивать в одной группе.
 - **Свой туннель для каждого устройства:** телефон через один сервер, компьютер через другой, телевизор без VPN;
   с kill switch — без переключения на другие туннели и без утечки напрямую.
 - **Веб-интерфейс LuCI на русском:** обзор, туннели и списки, устройства, импорт, диагностика.
@@ -68,13 +70,17 @@ awgsplit соединяет одно с другим. Туннель AmneziaWG �
 | Что | Комментарий |
 |---|---|
 | Роутер с **OpenWrt 25.12 или новее** | нужен менеджер пакетов `apk`. Проверено на Xiaomi AX3000T (mediatek/filogic) |
-| Сервер **AmneziaWG** и клиентский `.conf` для роутера | например, свой сервер через приложение AmneziaVPN. Каждому роутеру — свой профиль |
+| Сервер **AmneziaWG** или **WireGuard** и клиентский `.conf` для роутера | например, свой сервер через приложение AmneziaVPN или конфиг VPN-провайдера. Каждому роутеру — свой профиль |
 | Интернет на роутере во время установки | ставятся `dnsmasq-full`, AmneziaWG и списки |
 | Около 3 МБ свободного места | плюс пакеты AmneziaWG и dnsmasq-full |
 
 AmneziaWG установщик ставит сам из фида [2Grey/awg-openwrt](https://github.com/2Grey/awg-openwrt).
 Там собраны пакеты под каждую версию и платформу OpenWrt. Если вашей платформы там нет,
 поставьте AmneziaWG вручную (proto `amneziawg` или `amneziawg3`), а awgsplit — с ключом `--no-deps`.
+
+Для обычного WireGuard нужны штатные пакеты OpenWrt: `apk add kmod-wireguard wireguard-tools luci-proto-wireguard`
+(и перезагрузка). Если стоит только AmneziaWG, WireGuard-конфиг поднимется через него — AmneziaWG без своих
+полей работает как обычный WireGuard.
 
 ## Установка
 
@@ -166,7 +172,8 @@ sh packaging/build.sh 1.2.1     # нужен Docker; положит dist/awgspli
 Всё делается в веб-интерфейсе: **LuCI → Сервисы → AWG Split**.
 
 1. **Туннели → «Импортировать .conf…».** Загрузите `.conf` из AmneziaVPN (поделиться подключением → формат
-   AmneziaWG) и дайте интерфейсу имя, например `awg_main`. Импорт создаст интерфейс, пира
+   AmneziaWG) или обычный WireGuard-конфиг и дайте интерфейсу имя, например `awg_main`. Чужие интерфейсы
+   (например, свой WireGuard-сервер `wg0`) импорт не перезаписывает. Импорт создаст интерфейс, пира
    (с `route_allowed_ips=0`, чтобы в туннель не ушло всё подряд) и firewall-зону `awgsplit`
    с masquerade. Туннель появится в списке: дайте ему понятное название. DNS из конфига будет использоваться
    для доменов из списков.
@@ -184,7 +191,7 @@ awgsplit start
 
 ## Туннели и группы
 
-**Туннель** — одно подключение к VPN-серверу (интерфейс AmneziaWG, импортированный `.conf`). Их можно завести
+**Туннель** — одно подключение к VPN-серверу (интерфейс AmneziaWG или WireGuard, импортированный `.conf`). Их можно завести
 до **10**. **Группа** — «направление»: упорядоченная цепочка туннелей плюс привязанные к ней списки доменов и
 подсетей. Групп тоже до **10**. Каждый список принадлежит ровно одной группе или идёт «Напрямую» (мимо всех
 туннелей).
@@ -441,7 +448,7 @@ kill switch — правило `reject` в `forward` для этой метки,
 ```sh
 awgsplit start          # запустить / применить настройки
 awgsplit apply          # применить, только если служба уже запущена
-awgsplit restart        # полный перезапуск (сеты IP очищаются)
+awgsplit restart        # перезапуск без окна для kill switch (адреса из DNS сохраняются)
 awgsplit stop           # остановить и убрать всё (правила, таблицу nft, конфиг dnsmasq)
 awgsplit update         # скачать списки и применить
 awgsplit status         # состояние в JSON
@@ -460,6 +467,7 @@ awgsplit healthcheck    # проверить туннели прямо сейч�
 ```sh
 logread -e awgsplit                 # логи службы
 awg show                            # состояние AmneziaWG
+wg show                             # состояние обычного WireGuard
 nft list table inet awgsplit        # все сеты и правила
 ip rule show                        # правила маршрутизации
 ip route show table 101             # таблица туннеля main

@@ -229,6 +229,9 @@ group_cb() {
 	config_get_bool en "$s" enabled 1
 	[ "$en" = 1 ] || return 0
 	valid_name "$s" || { cfg_err "группа '$s': имя должно начинаться с буквы, только A-Z a-z 0-9 _ (до 24 символов)"; return 0; }
+	# эти имена заняты служебными сетами и файлами состояния (bp_ip4, dt.*, tn.*, nft.rules …)
+	case "$s" in bp|dt|dtn|events|ks|nft|notify|tn)
+		cfg_err "группа '$s': это имя служебное — переименуйте секцию группы"; return 0 ;; esac
 	config_get mark  "$s" fwmark ''
 	config_get table "$s" table ''
 	config_get prio  "$s" priority ''
@@ -449,7 +452,7 @@ dt_cleanup() {
 		case " $DT_KEYS " in *" $tn:$ks "*) eval "want=\$DTM_${tn}_$ks:\$DTT_${tn}_$ks" ;; esac
 		[ "$want" = "$m:$tb" ] && continue
 		drop_rules "$m" "$tb"
-		ct_flush_mark "$m"
+		ct_flush_mark "$m"; STALE_MARKS="$STALE_MARKS $m"
 		rm -f "$STATE_DIR/dt.$b".*
 	done
 	for f in "$STATE_DIR"/dtn.*.state; do
@@ -759,7 +762,9 @@ dns_sets_of() { # группа вид(u|k|c|b)
 	case "$2" in
 		b) echo "bp_ip4 bp_ip6" ;;
 		u) echo "$1_uip4 $1_uip6" ;;
-		k) echo "$1_uip4 $1_uip6 $1_ks4 $1_ks6" ;;
+		# строгие (kill switch) домены: чистим только сеты блокировки. Их адреса в uip остаются — иначе остальные
+		# строгие домены группы, чьи адреса клиенты держат в DNS-кэше, ушли бы мимо туннеля до повторного запроса
+		k) echo "$1_ks4 $1_ks6" ;;
 		c) echo "$1_ip4 $1_ip6" ;;
 	esac
 }
@@ -871,7 +876,7 @@ portal_update() {
 #   CONF_CHANGED=1  — отличается от текущего
 #   FLUSH_TUNNELS   — туннели, из которых пропали домены (их сеты надо очистить)
 build_dnsmasq_conf() {
-	local t l k s4 s6 spec lists srv dev out s kinds
+	local t l k s4 s6 spec lists srv dev out s kinds gdown loc
 	CONF_CHANGED=0; FLUSH_TUNNELS=""
 	DNSMASQ_TMP=$(mktemp /tmp/awgsplit-dnsmasq.XXXXXX) || return 1
 	DOM_SRC=$(mktemp /tmp/awgsplit-src.XXXXXX) || { rm -f "$DNSMASQ_TMP"; return 1; }
@@ -956,6 +961,7 @@ build_dnsmasq_conf() {
 		else
 			srv=$(tunnel_servers "$t")
 			kinds="u k c"
+			gdown=0; case "$(cat "$STATE_DIR/$t.route" 2>/dev/null)" in tunnel|fallback:*) ;; *) gdown=1 ;; esac
 			for dev in $(echo "$srv" | tr ' ' '\n' | sed -n 's/.*@//p'); do echo "$dev" >> "$STATE_DIR/dns_devs"; done
 			if [ -z "$srv" ] && [ "$(cat "$STATE_DIR/$t.route" 2>/dev/null)" = tunnel ] && [ "$QUIET" != 1 ]; then
 				log warn "туннель '$t': DNS туннеля не задан — домены резолвятся через провайдера (возможна подмена IP)"
@@ -971,10 +977,14 @@ build_dnsmasq_conf() {
 			spec="4#inet#$T#$s4,6#inet#$T#$s6"
 			# строгие домены дополнительно кладём в сеты kill switch (${t}_ks4/ks6)
 			[ "$k" = k ] && spec="$spec,4#inet#$T#${t}_ks4,6#inet#$T#${t}_ks6"
-			awk -v spec="$spec" -v srv="$srv" -v maxlen=700 '
+			# строгие домены группы, у которой не работает ни один туннель, не спрашиваем у DNS провайдера:
+			# он увидел бы имена и мог подсунуть свои адреса, а сайты всё равно заблокированы. Отвечаем «нет такого».
+			loc=0; [ "$k" = k ] && [ "$gdown" = 1 ] && loc=1
+			awk -v spec="$spec" -v srv="$srv" -v loc="$loc" -v maxlen=700 '
 				function flush(   n, i, S) {
 					if (b == "") return
 					print "nftset=" b "/" spec
+					if (loc) { print "server=" b "/"; b = ""; return }
 					n = split(srv, S, " ")
 					for (i = 1; i <= n; i++) if (S[i] != "") print "server=" b "/" S[i]
 					b = ""
@@ -986,11 +996,12 @@ build_dnsmasq_conf() {
 
 	if ! awk 'length($0) > 1000 { exit 1 }' "$DNSMASQ_TMP"; then
 		log error "в конфиге dnsmasq строка длиннее 1000 символов — не применяю"
-		rm -f "$DNSMASQ_TMP"; return 1
+		rm -f "$DNSMASQ_TMP"; FLUSH_TUNNELS=""; return 1
 	fi
 	if ! out=$(dnsmasq --test -C "$DNSMASQ_TMP" 2>&1); then
 		log error "dnsmasq отверг сгенерированный конфиг ($out) — оставляю прежний"
-		rm -f "$DNSMASQ_TMP"; return 1
+		# прежний конфиг dnsmasq остаётся — значит, и сеты под него чистить нельзя
+		rm -f "$DNSMASQ_TMP"; FLUSH_TUNNELS=""; return 1
 	fi
 	cmp -s "$DNSMASQ_TMP" "$DNSMASQ_FILE" 2>/dev/null || CONF_CHANGED=1
 	return 0
@@ -1116,6 +1127,8 @@ build_bypass_subnets() {
 emit_pick() {
 	local c="$1" full="$2" s t
 	echo "add rule inet $T $c ip daddr @endpoints4 return"
+	# адреса самого роутера (в т.ч. внешний IP: проброс портов на NAS по своему DDNS) — никогда не в туннель
+	[ "$FIB_OK" = 1 ] && echo "add rule inet $T $c fib daddr type local return"
 	for t in $TUNNELS; do
 		tget "$t"
 		echo "add rule inet $T $c ip daddr @${t}_unet4 ct mark set $TMARK return"
@@ -1320,7 +1333,7 @@ KS_CACHE=/etc/awgsplit/ks.cache
 ks_cache_save() {
 	local tmp s
 	tmp=$(mktemp /tmp/awgsplit-ks.XXXXXX) || return 0
-	for s in $(nft list table inet $T 2>/dev/null | awk '$1 == "set" && $2 ~ /_ks[46]$/ { print $2 }'); do
+	for s in $(nft -t list table inet $T 2>/dev/null | awk '$1 == "set" && $2 ~ /_ks[46]$/ { print $2 }'); do
 		nft list set inet $T "$s" 2>/dev/null | sed -n '/elements = {/,/}/p' \
 			| sed 's/elements = {//; s/[{},]/ /g' | tr -s ' \t' '\n\n' | grep -E '^[0-9a-fA-F.:]+$' \
 			| sed "s/^/${s%_ks?} /"
@@ -1339,7 +1352,7 @@ ks_cache_save() {
 ks_ct_sweep() {
 	local ip
 	command -v conntrack >/dev/null 2>&1 || return 0
-	nft list table inet $T 2>/dev/null | awk '$1 == "set" && $2 ~ /_ks[46]$/ { print $2 }' | while read -r ip; do
+	nft -t list table inet $T 2>/dev/null | awk '$1 == "set" && $2 ~ /_ks[46]$/ { print $2 }' | while read -r ip; do
 		nft list set inet $T "$ip" 2>/dev/null | sed -n '/elements = {/,/}/p' \
 			| sed 's/elements = {//; s/[{},]/ /g' | tr -s ' \t' '\n\n' | grep -E '^[0-9a-fA-F.:]+$'
 	done | sort -u > "$STATE_DIR/ks.now"
@@ -1392,15 +1405,28 @@ guard_rules() {
 	echo "add chain inet $T forward { type filter hook forward priority mangle; policy accept; }"
 	echo "flush chain inet $T forward"
 	for t in $TUNNELS; do
-		for x in uip4 ks4; do echo "add set inet $T ${t}_$x { type ipv4_addr; }"; done
-		for x in uip6 ks6; do echo "add set inet $T ${t}_$x { type ipv6_addr; }"; done
+		# объявления — как в полных правилах: при перезапуске сеты с адресами из DNS остаются в таблице
+		for x in uip4 ip4 ks4; do echo "add set inet $T ${t}_$x { type ipv4_addr; }"; done
+		for x in uip6 ip6 ks6; do echo "add set inet $T ${t}_$x { type ipv6_addr; }"; done
+		for x in unet4 net4 dsc4; do echo "add set inet $T ${t}_$x { type ipv4_addr; flags interval; }"; done
 		echo "add rule inet $T forward ip daddr @${t}_ks4 oifname != { $devs } reject"
 		echo "add rule inet $T forward ip6 daddr @${t}_ks6 oifname != { $devs } reject"
+		# группа с kill switch: на время перезапуска её сайты и подсети — только через туннель (то есть никуда)
+		if ks_group "$t"; then
+			for x in uip4 ip4 unet4 net4 dsc4; do
+				echo "add rule inet $T forward iifname { $lan } ip daddr @${t}_$x oifname != { $devs } reject with icmpx admin-prohibited"
+			done
+			for x in uip6 ip6; do
+				echo "add rule inet $T forward iifname { $lan } ip6 daddr @${t}_$x oifname != { $devs } reject with icmpx admin-prohibited"
+			done
+		fi
 	done
 	[ "$MODE" = full ] || return 0
 	echo "add set inet $T bypass4 { type ipv4_addr; flags interval; }"
+	echo "flush set inet $T bypass4"
 	echo "add element inet $T bypass4 { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 }"
 	echo "add set inet $T bypass6 { type ipv6_addr; flags interval; }"
+	echo "flush set inet $T bypass6"
 	echo "add element inet $T bypass6 { ::/127, fc00::/7, fe80::/10, ff00::/8 }"
 	# режим «Полный»: устройство, закреплённое за туннелем с kill switch, — наружу только через свой туннель
 	for s in $DEVICES; do
@@ -1452,7 +1478,7 @@ ct_flush_unmarked() {
 
 nft_drop_stale_sets() {
 	local s t keep
-	for s in $(nft list table inet $T 2>/dev/null | awk '$1 == "set" { print $2 }'); do
+	for s in $(nft -t list table inet $T 2>/dev/null | awk '$1 == "set" { print $2 }'); do
 		case "$s" in bypass4|bypass6|endpoints4|resolvers4|bp_ip4|bp_ip6|bp_net4) continue ;; esac
 		keep=0
 		for t in $TUNNELS; do
@@ -1482,7 +1508,8 @@ set_count() { # set -> число элементов
 # ------------------------------------------------------------------ маршруты
 
 ensure_suppress() {
-	ip rule show 2>/dev/null | grep -q "suppress_prefixlength 0" && return 0
+	# своё правило ищем по приоритету: такое же правило sing-box/podkop с другим приоритетом нас не заменяет
+	ip rule show 2>/dev/null | grep -qE "^${SUPPRESS_PRIO}:.*suppress_prefixlength 0" && return 0
 	# маршруты main конкретнее default (LAN, WAN-подсеть) побеждают туннель
 	ip rule add lookup main suppress_prefixlength 0 priority "$SUPPRESS_PRIO" 2>/dev/null \
 		|| log warn "ip rule suppress_prefixlength не поддерживается — пропускаю"
@@ -1537,11 +1564,11 @@ cleanup_stale() {
 			tget "$t"
 			[ "$m" = "$TMARK" ] && [ "$tb" = "$TTABLE" ] && [ "$p" = "$TPRIO" ] && continue
 			drop_rules "$m" "$tb"
-			[ "$m" != "$TMARK" ] && ct_flush_mark "$m"
+			[ "$m" != "$TMARK" ] && { ct_flush_mark "$m"; STALE_MARKS="$STALE_MARKS $m"; }
 			rm -f "$STATE_DIR/$t.mark" "$STATE_DIR/$t.table" "$STATE_DIR/$t.prio" "$STATE_DIR/$t.route" "$STATE_DIR/$t.active"
 		else
 			drop_rules "$m" "$tb"
-			ct_flush_mark "$m"
+			ct_flush_mark "$m"; STALE_MARKS="$STALE_MARKS $m"
 			rm -f "$STATE_DIR/$t".*
 		fi
 	done
@@ -1636,6 +1663,8 @@ sync_routes() { # check(0|1)
 		cur=$(cat "$STATE_DIR/$g.active" 2>/dev/null)
 		prev=$(cat "$STATE_DIR/$g.route" 2>/dev/null)
 		first=${TMEM%% *}
+		# кнопка «Вернуться на основной» (rpcd кладёт .reset): текущий запасной больше не держим
+		reset=0; [ -f "$STATE_DIR/$g.reset" ] && { reset=1; rm -f "$STATE_DIR/$g.reset"; }
 		best=""
 		for tn in $TMEM; do
 			eval "u=\$US_$tn"
@@ -1643,7 +1672,7 @@ sync_routes() { # check(0|1)
 		done
 		pu=0; cu=0
 		if [ -n "$pinned" ]; then case " $TMEM " in *" $pinned "*) eval "pu=\$US_$pinned" ;; esac; fi
-		if [ -n "$cur" ]; then case " $TMEM " in *" $cur "*) eval "cu=\$US_$cur" ;; esac; fi
+		if [ -n "$cur" ] && [ "$reset" = 0 ]; then case " $TMEM " in *" $cur "*) eval "cu=\$US_$cur" ;; esac; fi
 		want=""
 		echo -1 > "$STATE_DIR/$g.failback_in"
 		if [ "$pu" = 1 ]; then
@@ -1807,12 +1836,19 @@ dns_refresh() {
 }
 
 stop_internal() { # [guard] — остановка ради перезапуска: таблицу атомарно заменяем охраной kill switch
-	local f t m tb
+	local f t m tb c chains
 	ks_cache_save
 	# сначала снимаем маркировку, потом правила и conntrack — иначе в промежутке
 	# новые записи успели бы получить метку туннеля с NAT-адресом WAN
 	if [ "$1" = guard ] && guard_rules > /tmp/awgsplit-guard.nft; then
-		if { echo "add table inet $T"; echo "delete table inet $T"; cat /tmp/awgsplit-guard.nft; } | nft -f - 2>/dev/null; then
+		# Одной транзакцией: убираем все цепочки (маркировку), сеты с адресами из DNS оставляем — по ним охрана
+		# блокирует сайты групп с kill switch, пока служба поднимается. Не вышло — заменяем таблицу целиком.
+		chains=$(nft -t list table inet $T 2>/dev/null | awk '$1 == "chain" { print $2 }')
+		if { for c in $chains; do echo "flush chain inet $T $c"; done
+		     for c in $chains; do [ "$c" = forward ] || echo "delete chain inet $T $c"; done
+		     cat /tmp/awgsplit-guard.nft; } | nft -f - 2>/dev/null; then
+			ks_cache_restore
+		elif { echo "add table inet $T"; echo "delete table inet $T"; cat /tmp/awgsplit-guard.nft; } | nft -f - 2>/dev/null; then
 			ks_cache_restore
 		else
 			nft delete table inet $T 2>/dev/null
@@ -1845,7 +1881,7 @@ stop_internal() { # [guard] — остановка ради перезапуск
 }
 
 start_internal() {
-	local t old m
+	local t old m STALE_MARKS
 	mkdir -p "$STATE_DIR" "$LISTS_DIR"
 	schema_migrate
 	config_load "$CONF"
@@ -1865,6 +1901,7 @@ start_internal() {
 	fi
 	resolve_full_tunnel
 
+	STALE_MARKS=""
 	cleanup_stale
 	dt_cleanup
 	check_missing
@@ -1898,6 +1935,10 @@ start_internal() {
 	# таблица может быть, но только с охраной (без pick) — сеты пустые, как у новой
 	nft list chain inet $T pick >/dev/null 2>&1 || TABLE_NEW=1
 	MSS_SPEC=$(mss_spec)
+	# fib (kmod-nft-fib) есть в штатном firewall4; если вдруг нет — просто без этого правила
+	FIB_OK=0
+	printf 'add table inet awgsplit_fib\nadd chain inet awgsplit_fib c\nadd rule inet awgsplit_fib c fib daddr type local return\n' \
+		| nft -c -f - >/dev/null 2>&1 && FIB_OK=1
 	build_nft_rules
 	if ! nft_apply; then
 		[ "$DNS_READY" = 1 ] && rm -f "$DNSMASQ_TMP"
@@ -1905,6 +1946,9 @@ start_internal() {
 		return 1
 	fi
 	nft_drop_stale_sets
+	# Пока собирались новые правила (DNS endpoint'ов, проверка dnsmasq — секунды), старые ещё ставили прежние
+	# метки, у которых теперь нет ни ip rule, ни kill switch. Такие соединения сбрасываем ещё раз.
+	for m in $STALE_MARKS; do ct_flush_mark "$m"; done
 	# сеты новые (загрузка, restart, после перезапуска firewall): вернуть IP строгих доменов из кэша,
 	# иначе устройства с этими адресами в своём DNS-кэше ходят на них напрямую до истечения TTL
 	[ "$TABLE_NEW" = 1 ] && ks_cache_restore
@@ -1921,7 +1965,13 @@ start_internal() {
 	# соединения без метки сбрасываем, иначе они так и идут напрямую
 	cur=""; for t in $TUNNELS; do ks_group "$t" && cur="$cur $t"; done
 	old=$(cat "$STATE_DIR/ks_applied" 2>/dev/null)
-	for t in $cur; do case " $old " in *" $t "*) ;; *) ct_flush_unmarked; break ;; esac; done
+	if [ "$TABLE_NEW" = 1 ] && [ -n "$cur" ]; then
+		# таблицы не было (перезапуск firewall, чужой flush ruleset): открытые за это время соединения
+		# остались без метки и шли бы мимо kill switch до закрытия
+		ct_flush_unmarked
+	else
+		for t in $cur; do case " $old " in *" $t "*) ;; *) ct_flush_unmarked; break ;; esac; done
+	fi
 	echo "$cur" > "$STATE_DIR/ks_applied"
 	# Изменились привязки устройств: открытые соединения сохранили бы прежний путь — сбрасываем VPN-соединения
 	# (метки групп и устройств, прежние и новые). Приложения переподключатся и пойдут по новому пути.
@@ -1949,8 +1999,11 @@ start_internal() {
 }
 
 cmd_start() {
-	lock_acquire 60 || { log error "другой экземпляр awgsplit занят — пропускаю"; return 1; }
+	# не запустились — оставляем метку: монитор (healthcheck) повторит запуск сам, иначе после неудачного
+	# restart или загрузки охрана kill switch висела бы до ручного вмешательства
+	lock_acquire 60 || { log error "другой экземпляр awgsplit занят — пропускаю"; mkdir -p "$STATE_DIR"; : > "$STATE_DIR/start_failed"; return 1; }
 	start_internal; local rc=$?
+	if [ "$rc" = 0 ]; then rm -f "$STATE_DIR/start_failed"; else mkdir -p "$STATE_DIR"; : > "$STATE_DIR/start_failed"; fi
 	lock_release
 	return $rc
 }
@@ -1984,6 +2037,7 @@ cmd_restart() {
 	config_load "$CONF"; load_global; QUIET=1; collect_tunnels; QUIET=0
 	stop_internal guard
 	start_internal; local rc=$?
+	if [ "$rc" = 0 ]; then rm -f "$STATE_DIR/start_failed"; else mkdir -p "$STATE_DIR"; : > "$STATE_DIR/start_failed"; fi
 	lock_release
 	return $rc
 }
@@ -2115,7 +2169,15 @@ cmd_routes() {
 cmd_healthcheck() {
 	config_load "$CONF"; load_global
 	[ "$ENABLED" = 1 ] || return 0
-	[ -f "$STATE_DIR/started" ] || return 0
+	if [ ! -f "$STATE_DIR/started" ]; then
+		[ -f "$STATE_DIR/start_failed" ] || return 0
+		if lock_acquire 0; then
+			log warn "прошлый запуск не удался — пробую ещё раз"
+			start_internal && rm -f "$STATE_DIR/start_failed"
+			lock_release
+		fi
+		return 0
+	fi
 	if lock_acquire 0; then
 		QUIET=1
 		light_sync
@@ -2205,7 +2267,7 @@ cmd_status() {
 	QUIET=1; collect_tunnels
 	resolve_full_tunnel
 	local running=0 lu t dns n errf tn iface dev act route rt ks state first pinned fbmode fbin fbdelay
-	[ -f "$STATE_DIR/started" ] && nft list table inet $T >/dev/null 2>&1 && running=1
+	[ -f "$STATE_DIR/started" ] && nft -t list table inet $T >/dev/null 2>&1 && running=1
 	lu=$(num "$(cat "$LISTS_DIR/.last_update" 2>/dev/null)")
 	json_init
 	json_add_boolean enabled "$ENABLED"
@@ -2224,7 +2286,7 @@ cmd_status() {
 	json_add_int bypass_domains "$(nlines "$STATE_DIR/$BP.domains")"
 	json_add_int bypass_ips "$(( $(num "$(set_count bp_ip4)") + $(num "$(set_count bp_ip6)") ))"
 	json_add_int bypass_subnets "$(num "$(set_count bp_net4)")"
-	json_add_string bypass_missing "$(tr '\n' ' ' < "$STATE_DIR/$BP.missing" 2>/dev/null)"
+	json_add_string bypass_missing "$({ tr '\n' ' ' < "$STATE_DIR/$BP.missing"; } 2>/dev/null)"
 	# страница «ВПН упал»: window — окно открыто, shown — уже показывали в этом разрыве, idle — разрыва нет
 	if portal_active; then json_add_string portal window
 	elif [ -f "$STATE_DIR/outage" ]; then json_add_string portal shown

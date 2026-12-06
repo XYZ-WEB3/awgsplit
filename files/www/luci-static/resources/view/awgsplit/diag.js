@@ -34,7 +34,10 @@ return view.extend({
 
 	render: function() {
 		var self = this;
-		var tunnels = awg.sections('tunnel');
+		// awgsplit dump понимает имя группы, «bypass» (исключения) и «devices» (устройства)
+		var targets = awg.sections('group').map(function(s) {
+			return [ s['.name'], 'Группа «' + awg.sectionLabel(s) + '»' + (s.enabled === '0' ? ' (выключена)' : '') ];
+		}).concat([ [ 'bypass', 'Исключения (напрямую)' ], [ 'devices', 'Устройства' ] ]);
 
 		var inp = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': 'например, youtube.com', 'style': 'flex:1 1 16em;min-width:0',
 			'aria-label': 'Сайт или IP-адрес' });
@@ -43,10 +46,8 @@ return view.extend({
 			'click': ui.createHandlerFn(this, function() { return self.handleExplain(inp, exOut); }) }, txt('Проверить'));
 		inp.addEventListener('keydown', function(ev) { if (ev.keyCode === 13) exBtn.click(); });
 
-		var sel = tunnels.length ? awg.select(tunnels.map(function(s) {
-			return [ s['.name'], awg.sectionLabel(s) + ' (' + s['.name'] + ')' ];
-		}), tunnels[0]['.name'], { 'aria-label': 'Туннель' }) : null;
-		var dumpOut = E('pre', { 'class': 'awg-pre' }, txt('Выберите туннель и нажмите «Показать».'));
+		var sel = awg.select(targets, targets[0][0], { 'aria-label': 'Что показать' });
+		var dumpOut = E('pre', { 'class': 'awg-pre' }, txt('Выберите группу и нажмите «Показать».'));
 
 		return awg.page('Диагностика', 'Если какой-то сайт идёт не туда, начните с «Проверить сайт».', [
 			awg.card('Проверить сайт: куда он пойдёт и почему', [
@@ -56,29 +57,30 @@ return view.extend({
 				exOut
 			]),
 
-			awg.card('Что лежит внутри (для опытных)', [
+			awg.help('Что лежит внутри (для опытных)', [
 				E('p', {}, txt('Содержимое nft-сетов, активные ip rule, таблица маршрутизации и время последнего рукопожатия. ' +
 					'Если сет IP пуст — устройства ещё не открывали сайты из списков или их DNS идёт мимо роутера.')),
-				E('div', { 'class': 'awg-btns' }, sel ? [
+				E('div', { 'class': 'awg-btns' }, [
 					sel,
 					E('button', { 'type': 'button', 'class': 'btn cbi-button-action',
 						'click': ui.createHandlerFn(this, function() { return self.handleDump(sel, dumpOut); }) }, txt('Показать'))
-				] : [ E('em', {}, txt('Туннелей нет — добавьте их на вкладке «Туннели».')) ]),
+				]),
 				dumpOut
 			]),
 
-			awg.card('Полезные команды в SSH', [
+			awg.help('Полезные команды в SSH', [
 				E('pre', { 'class': 'awg-pre' }, txt(
 					'awgsplit status               # состояние в JSON\n' +
-					'awgsplit dump <туннель>       # сеты, правила и маршруты\n' +
+					'awgsplit dump <группа>        # сеты, правила и маршруты\n' +
+					'awgsplit dump devices         # привязка устройств\n' +
 					'awgsplit explain youtube.com  # куда пойдёт сайт\n' +
 					'awgsplit update               # обновить списки доменов\n' +
 					'awgsplit start                # применить настройки\n' +
-					'awgsplit restart              # полный перезапуск (сеты очищаются)\n' +
+					'awgsplit restart              # перезапуск (адреса из DNS сохраняются)\n' +
 					'\n' +
 					'nft list table inet awgsplit  # все правила и сеты\n' +
 					'ip rule show                  # правила маршрутизации\n' +
-					'awg show                      # состояние AmneziaWG\n' +
+					'awg show / wg show            # туннели AmneziaWG / WireGuard\n' +
 					'logread -e awgsplit           # журнал службы'))
 			])
 		]);

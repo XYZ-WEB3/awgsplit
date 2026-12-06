@@ -145,7 +145,8 @@ put 0644 files/etc/apk/keys/awgsplit.rsa.pub     /etc/apk/keys/awgsplit.rsa.pub
 put 0755 files/usr/libexec/rpcd/luci.awgsplit    /usr/libexec/rpcd/luci.awgsplit
 put 0644 files/usr/share/rpcd/acl.d/luci-app-awgsplit.json /usr/share/rpcd/acl.d/luci-app-awgsplit.json
 put 0644 files/usr/share/luci/menu.d/luci-app-awgsplit.json /usr/share/luci/menu.d/luci-app-awgsplit.json
-for f in common overview tunnels groups devices telegram settings import diag; do
+rm -f /www/luci-static/resources/view/awgsplit/import.js  # старая страница импорта, теперь он на вкладке «Туннели»
+for f in common overview tunnels groups devices telegram settings diag; do
 	put 0644 "files/www/luci-static/resources/view/awgsplit/$f.js" "/www/luci-static/resources/view/awgsplit/$f.js"
 done
 # страница «Барахлит ВПН, он упал» и её публичная «живость туннелей» (JSON без секретов)
@@ -172,14 +173,18 @@ fi
 
 # Исключения режима «Полный»: стартовый список российских сервисов кладём в настройки один раз.
 # Существующую секцию не трогаем, режим не меняем (по умолчанию «Раздельный»).
-if [ -z "$(uci -q get awgsplit.ru_services)" ] && [ -s /usr/share/awgsplit/bypass-ru.lst ]; then
-	uci -q set awgsplit.ru_services=bypass \
-		&& uci -q set awgsplit.ru_services.enabled='1' \
-		&& uci -q set awgsplit.ru_services.label='Российские сервисы — напрямую' \
-		&& uci -q set awgsplit.ru_services.domains="$(cat /usr/share/awgsplit/bypass-ru.lst)" \
-		&& uci -q commit awgsplit \
-		&& ok "Добавлен список исключений «Российские сервисы» (используется в режиме «Полный»)"
+# Метка ru_services_added: удалённый пользователем список при повторном запуске install.sh не возвращается.
+if [ "$(uci -q get awgsplit.global.ru_services_added)" != 1 ]; then
+	if [ -z "$(uci -q get awgsplit.ru_services)" ] && [ -s /usr/share/awgsplit/bypass-ru.lst ]; then
+		uci -q set awgsplit.ru_services=bypass \
+			&& uci -q set awgsplit.ru_services.enabled='1' \
+			&& uci -q set awgsplit.ru_services.label='Российские сервисы — напрямую' \
+			&& uci -q set awgsplit.ru_services.domains="$(cat /usr/share/awgsplit/bypass-ru.lst)" \
+			&& ok "Добавлен список исключений «Российские сервисы» (используется в режиме «Полный»)"
+	fi
+	uci -q set awgsplit.global.ru_services_added=1 && uci -q commit awgsplit
 fi
+chmod 600 /etc/config/awgsplit 2>/dev/null
 
 # схема настроек v2 (группы туннелей): старые настройки переводятся один раз, копия — /etc/awgsplit-v1-config.bak
 /usr/bin/awgsplit migrate >/dev/null 2>&1
@@ -238,9 +243,8 @@ else
 	if [ "$(uci -q get firewall.awgsplit)" != include ]; then
 		uci -q set firewall.awgsplit=include && uci -q set firewall.awgsplit.type='script' 			&& uci -q set firewall.awgsplit.path='/usr/share/awgsplit/fw4-include.sh' 			&& uci -q set firewall.awgsplit.fw4_compatible='1' && uci -q commit firewall
 	fi
-	# stop при первой установке ругается «service not found» — это нормально, прячем
-	/etc/init.d/awgsplit stop >/dev/null 2>&1
-	/etc/init.d/awgsplit start && ok "awgsplit запущен"
+	# reload пересобирает правила одной транзакцией — у kill switch нет окна, как было бы при stop + start
+	/etc/init.d/awgsplit reload && ok "awgsplit запущен"
 fi
 
 step "Готово"

@@ -47,10 +47,9 @@ return view.extend(Object.assign({
 		this.listBox = E('div');
 		this.stateNodes = {};
 
-		var root = awg.page('Устройства', 'Здесь можно закрепить устройство за своим туннелем: например, телефон всегда ходит через ' +
-			'«США», а компьютер — через «Казахстан». Какие сайты идут через VPN, по-прежнему решают общие правила ' +
-			'(вкладка «Группы и списки»); для устройства меняется только то, через какой туннель они идут.', [
-			awg.card('Как это работает', [
+		var root = awg.page('Устройства', 'Закрепите устройство за своим туннелем: например, телефон всегда через «США», ' +
+			'компьютер — через «Казахстан». Какие сайты идут через VPN, по-прежнему решают общие правила.', [
+			awg.help('Как это работает', [
 				E('ul', { 'class': 'awg-steps' }, [
 					E('li', {}, [ E('strong', {}, txt('Только этот туннель. ')), E('span', {}, txt(
 						'VPN-трафик устройства идёт только через выбранный туннель. Если включена защита (kill switch) и туннель упал, ' +
@@ -62,7 +61,7 @@ return view.extend(Object.assign({
 						'По MAC-адресу (надёжнее) или по IP. На телефонах выключите для своей сети «Частный адрес Wi-Fi» ' +
 						'(iPhone) или «Случайный MAC» (Android) — иначе после переподключения телефон получит новый MAC и роутер его не узнает.')) ])
 				])
-			]),
+			], !awg.sections('device').length),
 			this.errBox,
 			this.marker.node,
 			this.toolBox,
@@ -129,7 +128,7 @@ return view.extend(Object.assign({
 		});
 		groups().forEach(function(g) {
 			known[g['.name']] = 1;
-			opts.push([ g['.name'], 'Группа «' + awg.sectionLabel(g) + '» — с запасными туннелями' ]);
+			opts.push([ g['.name'], 'Группа «' + awg.sectionLabel(g) + '» — с запасными туннелями' + (g.enabled === '0' ? ' (выключена)' : '') ]);
 		});
 		opts.push([ 'direct', 'Без VPN — всё напрямую' ]);
 		if (cur && !known[cur]) opts.push([ cur, '«' + cur + '» (удалён — выберите другое)' ]);
@@ -196,7 +195,7 @@ return view.extend(Object.assign({
 
 	removeDevice: function(name) {
 		var self = this;
-		ui.showModal('Удалить устройство «' + tunnelLabel(name) + '»?', [
+		ui.showModal(txt('Удалить устройство «' + tunnelLabel(name) + '»?'), [
 			E('p', {}, txt('Устройство снова пойдёт по общим правилам. Само устройство и его подключение к Wi-Fi не затрагиваются.')),
 			E('div', { 'class': 'awg-btns', 'style': 'justify-content:flex-end' }, [
 				E('button', { 'class': 'btn', 'type': 'button', 'click': ui.hideModal }, txt('Отмена')),
@@ -215,7 +214,7 @@ return view.extend(Object.assign({
 	pickClient: function(title, onPick, allowManual) {
 		var self = this;
 		var box = E('div', {}, [ E('p', { 'class': 'spinning' }, txt('Загружаю список…')) ]);
-		ui.showModal(title, [
+		ui.showModal(txt(title), [
 			box,
 			E('div', { 'class': 'awg-btns', 'style': 'justify-content:flex-end;margin-top:10px' }, [
 				allowManual ? E('button', { 'class': 'btn cbi-button-add', 'type': 'button', 'click': function() {
@@ -300,7 +299,12 @@ return view.extend(Object.assign({
 						'Включите его на вкладке «Туннели», иначе устройство пойдёт по общим правилам.') : ''
 				]);
 			} else if (k === 'group') {
-				dom.content(ksBox, awg.muted('Защита (kill switch) — как настроено у группы на вкладке «Группы и списки».'));
+				var gid = uci.get(CONF, name, 'target');
+				dom.content(ksBox, [
+					awg.muted('Защита (kill switch) — как настроено у группы на вкладке «Группы и списки».'),
+					uci.get(CONF, gid, 'enabled') === '0' ? awg.banner('warn', 'Эта группа выключена',
+						'Включите её на вкладке «Группы и списки», иначе устройство пойдёт по общим правилам.') : ''
+				]);
 			} else if (k === 'direct') {
 				dom.content(ksBox, awg.muted('Все сайты пойдут напрямую с вашего настоящего IP, VPN для устройства не используется.'));
 			} else dom.content(ksBox, []);

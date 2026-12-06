@@ -6,16 +6,22 @@
 BYP=/usr/share/awgsplit/bypass-ru.lst
 
 # первая установка: стартовый конфиг; существующие настройки не трогаем никогда
-[ -f /etc/config/awgsplit ] || cp /usr/share/awgsplit/config.default /etc/config/awgsplit
+FRESH=0
+[ -f /etc/config/awgsplit ] || { cp /usr/share/awgsplit/config.default /etc/config/awgsplit && FRESH=1; }
+# в настройках лежит токен Telegram-бота — читать их может только root
+chmod 600 /etc/config/awgsplit 2>/dev/null
 
-# список исключений режима «Полный» кладём в настройки один раз, существующий не трогаем
-if [ -z "$(uci -q get awgsplit.ru_services)" ] && [ -s "$BYP" ]; then
-	uci -q set awgsplit.ru_services=bypass \
-		&& uci -q set awgsplit.ru_services.enabled='1' \
-		&& uci -q set awgsplit.ru_services.label='Российские сервисы — напрямую' \
-		&& uci -q set awgsplit.ru_services.domains="$(cat "$BYP")" \
-		&& uci -q commit awgsplit \
-		&& echo "awgsplit: добавлен список исключений «Российские сервисы» (режим «Полный»)"
+# Список исключений «Российские сервисы» кладём только при первой установке (метка ru_services_added):
+# если пользователь его удалил или перенёс в группу, при обновлении он не должен вернуться.
+if [ "$(uci -q get awgsplit.global.ru_services_added)" != 1 ]; then
+	if [ "$FRESH" = 1 ] && [ -z "$(uci -q get awgsplit.ru_services)" ] && [ -s "$BYP" ]; then
+		uci -q set awgsplit.ru_services=bypass \
+			&& uci -q set awgsplit.ru_services.enabled='1' \
+			&& uci -q set awgsplit.ru_services.label='Российские сервисы — напрямую' \
+			&& uci -q set awgsplit.ru_services.domains="$(cat "$BYP")" \
+			&& echo "awgsplit: добавлен список исключений «Российские сервисы» (режим «Полный»)"
+	fi
+	uci -q set awgsplit.global.ru_services_added=1 && uci -q commit awgsplit
 fi
 
 # схема настроек v2 (группы туннелей): старые настройки переводятся один раз, копия — /etc/awgsplit-v1-config.bak
@@ -60,9 +66,19 @@ nft list table inet PodkopTable >/dev/null 2>&1 && PODKOP=1
 if [ "$PODKOP" = 1 ]; then
 	echo "awgsplit: найден работающий Podkop — awgsplit установлен, но НЕ запущен."
 else
-	/etc/init.d/awgsplit enable >/dev/null 2>&1
-	/etc/init.d/awgsplit stop >/dev/null 2>&1
-	/etc/init.d/awgsplit start >/dev/null 2>&1 && echo "awgsplit: служба запущена"
+	# Автозапуск включаем при первой установке и при переустановке включённой службы (метку оставляет pre-deinstall).
+	# Обновление не включает службу, которую пользователь выключил сам.
+	if [ "$FRESH" = 1 ] || [ -f /etc/awgsplit/.was-enabled ]; then
+		/etc/init.d/awgsplit enable >/dev/null 2>&1
+	fi
+	rm -f /etc/awgsplit/.was-enabled
+	if /etc/init.d/awgsplit enabled; then
+		# reload пересобирает правила одной транзакцией nft: в отличие от stop + start, у kill switch нет окна,
+		# когда трафик идёт мимо туннеля
+		/etc/init.d/awgsplit reload >/dev/null 2>&1 && echo "awgsplit: служба запущена"
+	else
+		echo "awgsplit: автозапуск выключен — служба не запущена (включить: /etc/init.d/awgsplit enable && /etc/init.d/awgsplit start)"
+	fi
 fi
 
 (

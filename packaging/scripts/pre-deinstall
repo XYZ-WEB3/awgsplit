@@ -1,9 +1,29 @@
 #!/bin/sh
 # awgsplit: перед удалением пакета — остановить службу и убрать правила, таблицу nft и конфиг dnsmasq
+S=/var/run/awgsplit
 if [ -x /etc/init.d/awgsplit ]; then
+	# при переустановке служба снова включится сама (post-install)
+	/etc/init.d/awgsplit enabled && mkdir -p /etc/awgsplit && touch /etc/awgsplit/.was-enabled
 	/etc/init.d/awgsplit stop >/dev/null 2>&1
 	/etc/init.d/awgsplit disable >/dev/null 2>&1
 fi
+# Подчистка на случай, если stop не сработал (занята блокировка, ошибка): после удаления пакета
+# убрать правила kill switch было бы уже нечем, и интернет мог бы остаться заблокированным до перезагрузки.
+nft delete table inet awgsplit 2>/dev/null
+for f in "$S"/*.mark "$S"/dt.*.dmark; do
+	[ -f "$f" ] || continue
+	m=$(cat "$f" 2>/dev/null)
+	case "$m" in ''|*[!0-9a-fA-Fx]*) continue ;; esac
+	i=0; while ip rule del fwmark "$m" 2>/dev/null && [ $i -lt 20 ]; do i=$((i + 1)); done
+	i=0; while ip -6 rule del fwmark "$m" 2>/dev/null && [ $i -lt 20 ]; do i=$((i + 1)); done
+done
+ip rule del pref 90 table main suppress_prefixlength 0 2>/dev/null
+ip -6 rule del pref 90 table main suppress_prefixlength 0 2>/dev/null
+f=$(cat "$S/dnsmasq_file" 2>/dev/null)
+case "$f" in
+	*/awgsplit*) [ -f "$f" ] && rm -f "$f" && /etc/init.d/dnsmasq restart >/dev/null 2>&1 ;;
+esac
+rm -rf "$S" /etc/awgsplit/ks.cache
 if [ -x /etc/init.d/awgsplit-guard ]; then
 	/etc/init.d/awgsplit-guard disable >/dev/null 2>&1
 fi

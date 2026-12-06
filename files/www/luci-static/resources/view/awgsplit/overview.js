@@ -20,6 +20,10 @@ function tunnelMap(st) {
 	return m;
 }
 
+function tunnelLabels(st) {
+	return (Array.isArray(st.tunnels) ? st.tunnels : []).map(function(t) { return [ t.name, t.label ]; });
+}
+
 function tLabel(tm, name) {
 	if (!name) return '—';
 	return tm[name] ? (tm[name].label || name) : name;
@@ -39,8 +43,7 @@ function groupInfo(g, tm) {
 	var nodes = [];
 
 	nodes.push(E('div', { 'class': 'awg-head' }, [
-		E('div', { 'class': 'awg-title' }, [ E('h4', {}, txt(g.label || g.name)), awg.badge(gs[0], gs[1]) ]),
-		E('span', { 'class': 'awg-muted awg-small' }, txt('группа ' + g.name))
+		E('div', { 'class': 'awg-title' }, [ E('h4', {}, txt(g.label || g.name)), awg.badge(gs[0], gs[1]) ])
 	]));
 
 	if (g.route === 'blocked')
@@ -56,9 +59,9 @@ function groupInfo(g, tm) {
 			tLabel(tm, g.active) + '».'));
 
 	nodes.push(E('div', {}, [
-		E('strong', {}, txt('Сейчас через: ')),
-		g.route === 'tunnel' && g.active ? E('span', {}, txt('«' + tLabel(tm, g.active) + '»')) :
-			E('span', {}, txt(g.route === 'blocked' ? 'никуда (заблокировано)' : g.route === 'direct' ? 'напрямую через провайдера' : '—'))
+		E('span', { 'class': 'awg-muted' }, txt('Сейчас через: ')),
+		g.route === 'tunnel' && g.active ? E('strong', {}, txt('«' + tLabel(tm, g.active) + '»')) :
+			E('strong', {}, txt(g.route === 'blocked' ? 'никуда (заблокировано)' : g.route === 'direct' ? 'напрямую через провайдера' : '—'))
 	]));
 
 	// цепочка туннелей по приоритету
@@ -69,15 +72,15 @@ function groupInfo(g, tm) {
 		var isActive = (name === g.active && g.route === 'tunnel');
 		if (i) chain.push(E('span', { 'class': 'awg-arrow', 'aria-hidden': 'true' }, txt('→')));
 		chain.push(E('div', { 'class': 'awg-chip' + (isActive ? ' awg-active' : '') }, [
-			E('div', { 'class': 'awg-row', 'style': 'margin:0' }, [
+			E('div', { 'class': 'awg-row', 'style': 'margin:0;gap:6px' }, [
 				E('span', { 'class': 'awg-num', 'title': 'Приоритет ' + (i + 1) }, txt(i + 1)),
-				E('strong', {}, txt(t ? (t.label || name) : name + ' (не найден)'))
+				E('strong', {}, txt(t ? (t.label || name) : name + ' (не найден)')),
+				isActive ? awg.badge('info', '▶ сейчас') : '',
+				name === g.pinned ? E('span', { 'title': 'Закреплён вручную' }, txt('📌')) : ''
 			]),
 			E('div', {}, [ awg.tunnelBadge(state) ]),
-			E('div', { 'class': 'awg-muted awg-small' }, txt(i === 0 ? 'основной' : 'запасной ' + i)),
-			E('div', { 'class': 'awg-muted awg-small' }, txt(t ? awg.fmtHandshake(t.handshake_age) : '')),
-			isActive ? E('div', { 'class': 'awg-small' }, [ awg.badge('info', '▶ сейчас активен') ]) : '',
-			name === g.pinned ? E('div', { 'class': 'awg-small' }, [ awg.badge('off', '📌 закреплён вручную') ]) : ''
+			E('div', { 'class': 'awg-muted awg-small' }, txt((i === 0 ? 'основной' : 'запасной ' + i) +
+				(t ? ' · ' + awg.fmtHandshake(t.handshake_age) : '')))
 		]));
 	});
 	nodes.push(chain.length ? E('div', { 'class': 'awg-chain', 'aria-label': 'Туннели группы по приоритету' }, chain) :
@@ -168,7 +171,7 @@ function schema(st) {
 }
 
 function helpCard(schemaBox) {
-	return awg.card('Как это работает', [
+	return awg.help('Как это работает: схема и термины', [
 		schemaBox,
 		E('ul', { 'class': 'awg-steps', 'style': 'margin-top:1em' }, [
 			E('li', {}, [ E('strong', {}, txt('Туннель')), E('span', {}, txt(' — одно подключение к VPN-серверу (импортированный .conf).')) ]),
@@ -220,7 +223,9 @@ function pageCard() {
 							awg.note('Файл загружен: ' + res.path + '. Выберите его в списке и нажмите «Применить».');
 							return reload();
 						});
-					}).catch(awg.rpcError);
+					}).catch(function(e) {
+						if (!/cancel/i.test(String(e && e.message || e))) awg.rpcError(e);
+					});
 				}),
 				E('span', { 'class': 'awg-muted awg-small' }, txt('до 1 МБ, имя латиницей, расширение .html'))
 			]),
@@ -236,8 +241,8 @@ function pageCard() {
 
 	reload().catch(function() { dom.content(box, awg.muted('Не удалось получить список страниц.')); });
 
-	return awg.card('Страница «ВПН упал»', [
-		E('p', {}, txt('Когда VPN недоступен, роутер сам показывает на телефонах и компьютерах страницу с предупреждением ' +
+	return awg.help('Страница «ВПН упал»', [
+		E('p', { 'class': 'awg-muted' }, txt('Когда VPN недоступен, роутер сам показывает на телефонах и компьютерах страницу с предупреждением ' +
 			'(система откроет её как окно входа в сеть, один раз за разрыв). Когда связь вернётся, встроенная страница сама ' +
 			'вернёт на прошлый сайт. Включить или выключить — на вкладке «Настройки».')),
 		box
@@ -262,20 +267,34 @@ return view.extend({
 
 	setActive: function(g, tunnel, label) {
 		var self = this;
-		return awg.callSetActive(g.name, tunnel).then(function(r) {
-			if (r && r.error) throw new Error(r.error);
-			awg.note(tunnel ? 'Группа «' + (g.label || g.name) + '» переключается на «' + label + '». Это займёт несколько секунд.' :
-				'Группа «' + (g.label || g.name) + '» возвращается к обычному порядку: основной — «' + label + '».');
-			self.refreshSoon();
+		return awg.pendingChanges().then(function(n) {
+			if (n) {
+				awg.note('Есть несохранённые изменения настроек awgsplit (' + n + '). Сначала примените или отмените их ' +
+					'(кнопка «Изменения» вверху), потом переключайте.', 'warning');
+				return;
+			}
+			return awg.callSetActive(g.name, tunnel).then(function(r) {
+				if (r && r.error) throw new Error(r.error);
+				awg.note(tunnel ? 'Группа «' + (g.label || g.name) + '» переключается на «' + label + '». Это займёт несколько секунд.' :
+					'Группа «' + (g.label || g.name) + '» возвращается к обычному порядку: основной — «' + label + '».');
+				self.refreshSoon();
+			});
 		}).catch(awg.rpcError);
 	},
 
 	setDefault: function(mode, group, what) {
 		var self = this;
-		return awg.callSetDefault(mode, group).then(function(r) {
+		return awg.pendingChanges().then(function(n) {
+			if (n) {
+				awg.note('Есть несохранённые изменения настроек awgsplit (' + n + '). Сначала нажмите «Сохранить и применить» ' +
+					'или отмените их (кнопка «Изменения» вверху), потом переключайте — иначе они перезапишут этот выбор.', 'warning');
+				return;
+			}
+			return awg.callSetDefault(mode, group).then(function(r) {
 			if (r && r.error) throw new Error(r.error);
-			awg.note(what + ' Применение займёт несколько секунд, открытые соединения переподключатся сами.');
-			self.refreshSoon();
+				awg.note(what + ' Применение займёт несколько секунд, открытые соединения переподключатся сами.');
+				self.refreshSoon();
+			});
 		}).catch(awg.rpcError);
 	},
 
@@ -285,6 +304,14 @@ return view.extend({
 		if (!st.__ok)
 			return [ awg.banner('bad', 'Не удалось получить состояние службы',
 				'Роутер не ответил на запрос. Проверьте, что пакет awgsplit установлен, и обновите страницу.') ];
+		if (st.failed)
+			return [ awg.banner('bad', 'Служба не отвечает',
+				'Команда «awgsplit status» на роутере завершилась с ошибкой. Нажмите «Перезапустить службу»; если не помогло — ' +
+				'откройте «Система → Журнал» и поищите строки awgsplit.') ];
+		if (st.mode === 'full' && Array.isArray(st.groups) && !st.full_group)
+			out.push(awg.banner('bad', 'Полный режим без группы',
+				'Включён полный режим, но нет ни одной включённой группы с туннелями — через VPN сейчас ничего не идёт. ' +
+				'Создайте или включите группу на вкладке «Группы и списки».'));
 		if (!Array.isArray(st.groups))
 			out.push(awg.banner('warn', 'Обновите службу awgsplit',
 				'Этот веб-интерфейс рассчитан на группы туннелей, а служба на роутере старой версии и о группах не знает. ' +
@@ -308,35 +335,94 @@ return view.extend({
 		return out;
 	},
 
-	// ---- состояние службы и быстрое переключение
+	// ---- главная плашка: что происходит прямо сейчас + переключение режима
 	buildService: function(st) {
 		var self = this;
 		var groups = Array.isArray(st.groups) ? st.groups : null;
 		var full = st.mode === 'full';
-		var svc = st.enabled === false || st.enabled === '0' ? awg.badge('off', '○ Выключена в настройках') :
-			(st.running ? awg.badge('ok', '● Работает') : awg.badge('bad', '✕ Остановлена'));
-		var rest = full ? (groups ? 'через группу «' + groupLabel(st, st.full_group) + '»' : 'через туннель «' + (st.full_tunnel || '?') + '»') +
-			(st.full_killswitch === false || st.full_killswitch === '0' ? ' (если она недоступна — напрямую)' : ' (если она недоступна — блокируется)') :
-			'напрямую через провайдера';
+		var off = st.enabled === false || st.enabled === '0';
+		var gl = groups || [];
+		var down = gl.filter(function(g) { return g.state === 'down'; });
+		var degr = gl.filter(function(g) { return g.state === 'degraded'; });
+		var tm = tunnelMap(st);
+		// группа «всего остального»: та, что работает сейчас, иначе заданная в настройках
+		var cfgGroup = st.full_group || st.full_group_cfg || '';
+		var fg = gl.filter(function(g) { return g.name === cfgGroup; })[0];
 
-		var left = awg.card('Состояние службы', [
-			awg.kv([
-				[ 'Служба', svc ],
-				[ 'Режим', txt(full ? 'Полный — через VPN всё, кроме исключений' : 'Раздельный — через VPN только списки групп') ],
-				[ 'Всё остальное', txt(rest) ],
-				full ? [ 'Исключения', txt('доменов: ' + (st.bypass_domains || 0) + ' · IP из DNS: ' + (st.bypass_ips || 0) +
-					' · подсетей: ' + (st.bypass_subnets || 0) + (nonEmpty(st.bypass_missing) ? ' · не скачаны: ' + st.bypass_missing : '')) ] : null,
-				[ 'Списки обновлялись', txt(awg.fmtAgo(st.last_update)) ],
-				[ 'Не скачались', nonEmpty(st.failed_lists) ? [ awg.badge('warn', '⚠ ' + st.failed_lists) ] : txt('всё в порядке') ]
+		var kind, icon, title;
+		if (st.failed) { kind = 'bad'; icon = '✕'; title = 'Служба не отвечает'; }
+		else if (off) { kind = 'off'; icon = '○'; title = 'Служба выключена'; }
+		else if (!st.running) { kind = 'bad'; icon = '✕'; title = 'Служба остановлена'; }
+		else if (groups && !gl.length) { kind = 'info'; icon = 'i'; title = 'Служба работает, но групп ещё нет'; }
+		else if (down.length && down.length === gl.length) { kind = 'bad'; icon = '✕'; title = 'VPN не работает'; }
+		else if (down.length) { kind = 'bad'; icon = '!'; title = 'Часть VPN не работает'; }
+		else if (degr.length) { kind = 'warn'; icon = '!'; title = 'VPN работает на запасном туннеле'; }
+		else { kind = 'ok'; icon = '✓'; title = 'VPN работает'; }
+
+		var rest;
+		if (!full) rest = 'Всё остальное — напрямую через провайдера.';
+		else if (!groups) rest = 'Всё остальное — через туннель «' + (st.full_tunnel || '?') + '».';
+		else if (!fg) rest = 'Всё остальное должно идти через группу, но она не выбрана — выберите её ниже.';
+		else rest = 'Всё остальное — через группу «' + (fg.label || fg.name) + '»' +
+			(fg.route === 'tunnel' && fg.active ? ', сейчас через «' + tLabel(tm, fg.active) + '»' :
+				fg.route === 'blocked' ? ', сейчас заблокировано (туннели не работают)' : fg.route === 'direct' ? ', сейчас напрямую (туннели не работают)' : '') + '.';
+
+		var facts = [];
+		function fact(k, v) { facts.push(E('span', {}, [ E('span', { 'class': 'awg-fk' }, txt(k + ': ')), E('span', {}, Array.isArray(v) ? v : txt(v)) ])); }
+		fact('Списки обновлялись', awg.fmtAgo(st.last_update));
+		if (full) fact('Исключения', (st.bypass_domains || 0) + ' доменов · ' + (st.bypass_subnets || 0) + ' подсетей');
+		if (nonEmpty(st.failed_lists)) fact('Не скачались', [ awg.badge('warn', st.failed_lists) ]);
+		if (full) fact('Kill switch', st.full_killswitch === false || st.full_killswitch === '0' ? 'выкл — без VPN пойдёт напрямую' : 'вкл — без VPN ничего не утечёт');
+
+		function seg(label, active, mode, group, what, dis) {
+			return E('button', {
+				'type': 'button',
+				'aria-pressed': active ? 'true' : 'false',
+				'disabled': dis ? '' : null,
+				'title': dis || null,
+				'click': active || dis ? null : ui.createHandlerFn(null, function() { return self.setDefault(mode, group, what); })
+			}, txt(label));
+		}
+
+		var noGroups = groups && !gl.length;
+		var modeSeg = E('div', { 'class': 'awg-seg', 'role': 'group', 'aria-label': 'Режим' }, [
+			seg('Раздельный', !full, 'split', '', 'Включаю раздельный режим.'),
+			seg('Полный', full, 'full', '', 'Включаю полный режим.', noGroups ? 'Сначала создайте группу на вкладке «Группы и списки»' : null)
+		]);
+		var ctl = [
+			E('div', { 'class': 'awg-ctl' }, [
+				E('span', { 'class': 'awg-ctl-l' }, txt('Режим')), modeSeg,
+				E('span', { 'class': 'awg-muted' }, txt(full ? 'через VPN всё, кроме исключений' : 'через VPN только сайты из списков'))
+			])
+		];
+		if (full && gl.length > 1)
+			ctl.push(E('div', { 'class': 'awg-ctl' }, [
+				E('span', { 'class': 'awg-ctl-l' }, txt('Остальное через')),
+				E('div', { 'class': 'awg-seg', 'role': 'group', 'aria-label': 'Группа для всего остального' }, gl.map(function(g) {
+					var lbl = g.label || g.name;
+					return seg(lbl, g.name === cfgGroup, '', g.name, 'Всё остальное теперь пойдёт через группу «' + lbl + '».');
+				}))
+			]));
+
+		var hero = E('div', { 'class': 'cbi-section awg-card awg-hero-' + kind }, [
+			E('div', { 'class': 'awg-hero' }, [
+				E('div', { 'class': 'awg-hero-dot', 'aria-hidden': 'true' }, txt(icon)),
+				E('div', { 'class': 'awg-hero-body' }, [
+					E('div', { 'class': 'awg-hero-title', 'role': 'status' }, txt(title)),
+					E('p', { 'class': 'awg-hero-sub' }, txt((full ? 'Полный режим. ' : 'Раздельный режим. ') + rest)),
+					E('div', { 'class': 'awg-facts' }, facts)
+				])
 			]),
+			E('hr', { 'class': 'awg-sep' }),
+			E('div', {}, ctl),
 			E('div', { 'class': 'awg-btns', 'style': 'margin-top:12px' }, [
-				awg.button('⟳ Перезапустить службу', 'cbi-button-apply', function() {
+				awg.button('⟳ Перезапустить службу', 'cbi-button-neutral', function() {
 					return awg.callRestart().then(function() {
 						awg.note('Перезапуск запущен. Состояние обновится через несколько секунд.');
 						self.refreshSoon();
 					}).catch(awg.rpcError);
 				}),
-				awg.button('⇩ Обновить списки', 'cbi-button-action', function() {
+				awg.button('⇩ Обновить списки', 'cbi-button-neutral', function() {
 					return awg.callUpdate().then(function() {
 						awg.note('Списки качаются в фоне — через минуту обновятся цифры на этой странице.');
 					}).catch(awg.rpcError);
@@ -344,38 +430,7 @@ return view.extend({
 			])
 		]);
 
-		function seg(label, active, mode, group, what) {
-			return E('button', {
-				'type': 'button',
-				'class': 'btn ' + (active ? 'cbi-button-positive' : 'cbi-button-action'),
-				'disabled': active ? '' : null,
-				'aria-pressed': active ? 'true' : 'false',
-				'click': active ? null : ui.createHandlerFn(null, function() { return self.setDefault(mode, group, what); })
-			}, txt((active ? '✔ ' : '') + label));
-		}
-
-		var curGroup = st.full_group || (groups && groups[0] && groups[0].name) || '';
-		var gbtns = (groups || []).map(function(g) {
-			return seg(g.label || g.name, g.name === curGroup, '', g.name, 'Всё остальное теперь пойдёт через группу «' + (g.label || g.name) + '».');
-		});
-
-		var right = awg.card('Быстрое переключение', [
-			E('div', { 'class': 'awg-field' }, [
-				E('label', {}, txt('Режим')),
-				E('div', { 'class': 'awg-seg' }, [
-					seg('Раздельный: через VPN только списки', !full, 'split', '', 'Включаю раздельный режим.'),
-					seg('Полный: через VPN всё, кроме исключений', full, 'full', '', 'Включаю полный режим.')
-				])
-			]),
-			groups ? E('div', { 'class': 'awg-field' }, [
-				E('label', {}, txt('Всё остальное (в полном режиме) идёт через группу')),
-				gbtns.length ? E('div', { 'class': 'awg-seg' }, gbtns) : awg.muted('Групп пока нет — создайте их на вкладке «Группы и списки».'),
-				awg.muted(full ? 'Сайты из списков групп всё равно идут через свои группы, исключения — напрямую.' :
-					'Сейчас включён раздельный режим, этот выбор начнёт действовать в полном режиме.', 'div')
-			]) : ''
-		]);
-
-		return [ E('div', { 'class': 'awg-grid' }, [ left, right ]) ];
+		return [ hero ];
 	},
 
 	// ---- v1: только туннели
@@ -413,7 +468,7 @@ return view.extend({
 				grid.appendChild(panel);
 			});
 			box.__awgSig = null;
-			dom.content(box, [ E('h3', { 'style': 'margin:0 0 .6em' }, txt('Группы')),
+			dom.content(box, [ E('h3', { 'class': 'awg-sec' }, txt('Группы')),
 				names.length ? grid : awg.card(null, [
 					awg.muted('Групп пока нет. Откройте вкладку «Туннели», импортируйте .conf, затем на вкладке «Группы и списки» ' +
 						'создайте группу и отметьте, какие сайты через неё пускать.')
@@ -434,9 +489,9 @@ return view.extend({
 		var self = this;
 		st.__ok = true;
 		awg.patch(this.bannerBox, this.buildBannersSig(st), function() { return self.buildBanners(st); });
-		var svcSig = [ st.enabled, st.running, st.mode, st.full_group, st.full_tunnel, st.full_killswitch, st.bypass_domains,
-			st.bypass_ips, st.bypass_subnets, st.bypass_missing, awg.fmtAgo(st.last_update), st.failed_lists,
-			(st.groups || []).map(function(g) { return [ g.name, g.label ]; }) ];
+		var svcSig = [ st.failed, st.enabled, st.running, st.mode, st.full_group, st.full_group_cfg, st.full_tunnel, st.full_killswitch,
+			st.bypass_domains, st.bypass_subnets, awg.fmtAgo(st.last_update), st.failed_lists, tunnelLabels(st),
+			(st.groups || []).map(function(g) { return [ g.name, g.label, g.state, g.route, g.active ]; }) ];
 		awg.patch(this.serviceBox, svcSig, function() { return self.buildService(st); });
 		this.updateGroups(st);
 		var tm = tunnelMap(st);
@@ -446,18 +501,17 @@ return view.extend({
 	},
 
 	buildBannersSig: function(st) {
-		return [ Array.isArray(st.groups), st.dns_ok, st.errors, (st.groups || []).map(function(g) { return [ g.name, g.label, g.state, g.route ]; }) ];
+		return [ st.failed, st.mode, st.full_group, Array.isArray(st.groups), st.dns_ok, st.errors, (st.groups || []).map(function(g) { return [ g.name, g.label, g.state, g.route ]; }) ];
 	},
 
 	render: function(st) {
 		var self = this;
 		this.bannerBox = E('div');
 		this.serviceBox = E('div');
-		this.groupsBox = E('div', { 'style': 'margin-bottom:16px' });
+		this.groupsBox = E('div', { 'style': 'margin-bottom:20px' });
 		this.schemaBox = E('div');
 
-		var root = awg.page('AWG Split', 'Выбранные сайты идут через VPN-туннели AmneziaWG, остальное — как вы настроили. ' +
-			'Здесь видно, что работает прямо сейчас, и можно быстро переключиться.', [
+		var root = awg.page('AWG Split', 'Выбранные сайты идут через VPN-туннели AmneziaWG или WireGuard, остальное — как вы настроили.', [
 			this.bannerBox,
 			this.serviceBox,
 			this.groupsBox,
